@@ -16,7 +16,8 @@
     const p = (data && data.profile) || {};
     $('wz-name').value = p.name || ''; $('wz-email').value = p.email || ''; $('wz-location').value = p.location || ''; $('wz-phone').value = p.phone || ''; $('wz-linkedin').value = p.linkedin || '';
     $('wz-titles').value = (p.titles || []).join(', '); $('wz-pronouns').value = p.pronouns || 'they';
-    $('wz-remote').checked = p.remote !== false;
+    const modes = p.work_modes || (p.remote === false ? ['remote', 'hybrid', 'onsite'] : ['remote']);
+    for (const m of ['remote', 'hybrid', 'onsite']) $('wz-mode-' + m).checked = modes.includes(m);
     $('wz-review').hidden = true; $('wz-notes').innerHTML = ''; $('wz-draft').hidden = false;
     go(mode === 'ai' ? 3 : 1);
     if (!$('wizard').open) $('wizard').showModal();
@@ -127,7 +128,8 @@
   function basics() {
     return {name: $('wz-name').value.trim(), email: $('wz-email').value.trim(), location: $('wz-location').value.trim(),
       phone: $('wz-phone').value.trim(), linkedin: $('wz-linkedin').value.trim(),
-      target_titles: list($('wz-titles').value), pronouns: $('wz-pronouns').value, remote: $('wz-remote').checked};
+      target_titles: list($('wz-titles').value), pronouns: $('wz-pronouns').value,
+      work_modes: ['remote', 'hybrid', 'onsite'].filter(m => $('wz-mode-' + m).checked)};
   }
   async function draft() {
     const btn = $('wz-draft');
@@ -152,7 +154,8 @@
     const profile = {...w.draft, ...{name: basics().name, email: basics().email, location: basics().location, pronouns: basics().pronouns,
        phone: basics().phone, linkedin: basics().linkedin},
       preferred_name: basics().name.split(/\s+/)[0], target_titles: list($('wz-r-titles').value), skills: list($('wz-r-skills').value)};
-    profile.requirements = {...(profile.requirements || {}), needs_remote: basics().remote};
+    const modes = basics().work_modes.length ? basics().work_modes : ['remote'];
+    profile.requirements = {...(profile.requirements || {}), work_modes: modes, needs_remote: modes.length === 1 && modes[0] === 'remote'};
     profile.cover_letter_stories = profile.cover_letter_stories.filter(s => s.body.trim()).map(s => ({...s, keywords: s.keywords && s.keywords.length ? s.keywords : profile.skills.slice(0, 5).map(x => x.toLowerCase())}));
     $('wiz-next').disabled = true;
     try {
@@ -269,3 +272,31 @@ window.onAppData = d => {
   const ready = d.apply_ready;
   if (!missingShown && ready && !ready.ready && !d.setup_needed && !document.querySelector('dialog[open]')) { missingShown = true; window.showMissing(ready); }
 };
+
+
+// ---------------------------------------------------------------- remote / hybrid / on-site
+(() => {
+  const box = document.getElementById('mode-pills');
+  const names = {remote: 'Remote', hybrid: 'Hybrid', onsite: 'On-site'};
+  let current = null;
+  const paint = modes => {
+    current = modes;
+    box.querySelectorAll('button').forEach(b => { const on = modes.includes(b.dataset.mode); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    const label = document.getElementById('metric-matches-label');
+    if (label) label.textContent = modes.map(m => names[m].toLowerCase()).join(' + ') + ' matches to explore';
+  };
+  box.querySelectorAll('button').forEach(b => b.onclick = async () => {
+    if (!current) return;
+    const next = current.includes(b.dataset.mode) ? current.filter(m => m !== b.dataset.mode) : [...current, b.dataset.mode];
+    if (!next.length) { toast('Keep at least one option.'); return; }
+    try {
+      const r = await api('/api/work-modes', {modes: next});
+      paint(r.modes);
+      const local = r.modes.filter(m => m !== 'remote');
+      toast(`Looking for ${r.modes.map(m => names[m]).join(' + ')} jobs` + (local.length ? ` (${local.map(m => names[m].toLowerCase()).join(' and ')} near ${data.profile.location})` : '') + '. New matches appear after the next search, which starts now.');
+      refresh(true);
+    } catch (e) { toast(e.message); }
+  });
+  const hook = window.onAppData;
+  window.onAppData = d => { if (hook) hook(d); if (d.profile && d.profile.work_modes) paint(d.profile.work_modes); };
+})();

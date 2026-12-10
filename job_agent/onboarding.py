@@ -199,8 +199,8 @@ def draft_profile(basics, resume, brain=None):
         'skills': skills[:30],
         'experience': experience,
         'education': str(data.get('education') or '').strip()[:400] if grounded(str(data.get('education') or 'x'), resume) else '',
-        'requirements': {'minimum_salary': '', 'needs_remote': bool(basics.get('remote', True)),
-                         'cannot_relocate': True},
+        'requirements': {'minimum_salary': '', 'needs_remote': list(_modes(basics)) == ['remote'],
+                         'work_modes': list(_modes(basics)), 'cannot_relocate': True},
         'cover_letter_stories': stories,
         'resume_text': resume,
     }
@@ -237,8 +237,20 @@ def validate_profile(profile):
     return clean
 
 
+def _modes(basics):
+    from job_agent.remote import clean_modes
+    if basics.get('work_modes'):
+        return clean_modes(basics['work_modes'])
+    return ['remote'] if basics.get('remote', True) else ['remote', 'hybrid', 'onsite']
+
+
 def searches_for(profile):
-    remote = bool(profile.get('requirements', {}).get('needs_remote', True))
+    """Remote searches across the US when remote is wanted, otherwise around home.
+
+    The pipeline adds searches around home for hybrid/on-site on top of these."""
+    req = profile.get('requirements', {})
+    modes = req.get('work_modes') or (['remote'] if req.get('needs_remote', True) else ['onsite'])
+    remote = 'remote' in modes
     location = 'United States' if remote else (profile.get('location') or 'United States')
     return [{'keywords': title.lower(), 'location': location, 'remote_only': remote}
             for title in profile['target_titles']]

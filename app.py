@@ -3,9 +3,11 @@ import argparse
 import base64
 import contextlib
 import copy
+import hashlib
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -22,7 +24,7 @@ import main as pipeline
 from job_agent import __version__, ai_setup, apply_window, db, direct, letters, onboarding, salary, supervisor, window
 from job_agent.brain import Brain
 from job_agent.notes import ai_story_ids, compose_note
-from job_agent.remote import confirmed_remote
+from job_agent.remote import MODE_NAMES, clean_modes, mode_allowed, work_mode, work_modes
 
 ROOT = Path(__file__).resolve().parent
 STATES = {'new', 'saved', 'applying', 'applied', 'dismissed'}
@@ -91,6 +93,27 @@ def employer_key(name):
     """'Acme, Inc.' and 'Acme' are the same employer."""
     return (direct.slugs(name) or [direct.company_key(name)])[0]
 
+
+def learned_standard(question, answer):
+    """(key, value) when a form answer settles a standard question: Yes/No on authorization or sponsorship."""
+    answer = str(answer or '').strip()
+    for key, pattern in apply_window.STANDARD:
+        if pattern.search(question or ''):
+            if key == 'salary':
+                return (key, answer[:200]) if re.search(r'\d', answer) and len(answer) <= 60 else None
+            word = re.match(r'(yes|no)\b', answer, re.I)
+            return (key, word.group(1).capitalize()) if word else None
+    return None
+
+
+def code_build():
+    """Fingerprint of the app's code, so a newer copy can replace an older running one."""
+    files = [ROOT / 'app.py', *sorted((ROOT / 'job_agent').rglob('*.py')), *sorted((ROOT / 'web').glob('*'))]
+    stamp = ';'.join(f'{f.name}:{f.stat().st_mtime_ns}:{f.stat().st_size}' for f in files if f.is_file())
+    return hashlib.sha1(stamp.encode()).hexdigest()[:12]
+
+
+BUILD = code_build()
 
 def applied_roles(c):
     """Roles already applied to: [(company_key, title, applied_at, job_id)]."""
@@ -223,6 +246,7 @@ class AppState:
             creator = (cfg.get('agent') or {}).get('creator')
             stats = db.agent_stats(c, cfg.get('min_score', 55))
             standard = load_standard(c)
+            modes, home = work_modes(cfg, profile, c, default=None if (profile.get('requirements') or {}).get('work_modes') else ['remote']), str(profile.get('location') or '')
             rows = c.execute('''SELECT j.*, a.status AS app_status,a.note AS app_note,a.style,
                 a.variant,a.applied_at,a.opened_at FROM jobs j LEFT JOIN app_jobs a ON a.job_id=j.id
                 WHERE j.board!='sample' AND j.score>=? ORDER BY j.score DESC,j.first_seen DESC''',
@@ -230,8 +254,9 @@ class AppState:
             jobs = []
             for row in rows:
                 j = dict(row)
-                if not confirmed_remote(j):
+                if not mode_allowed(j, modes, home):
                     continue
+                j['work_mode'] = MODE_NAMES[work_mode(j)]
                 j['status'] = j.pop('app_status') or ('applied' if j['applied'] else 'new')
                 if j['status'] == 'new' and (j.get('first_seen') or 0) < time.time() - 45 * 86400:
                     continue
@@ -271,11 +296,11 @@ class AppState:
                 'summary': summary, 'queued': queued},
                 'profile': {'name': profile.get('name'), 'location': profile.get('location'),
                 'email': profile.get('email', ''), 'pronouns': profile.get('pronouns', 'they'),
-                'remote': bool(profile.get('requirements', {}).get('needs_remote', True)),
+                'remote': modes == ['remote'], 'work_modes': modes,
                 'minimum_salary': profile.get('requirements', {}).get('minimum_salary', ''),
                 'model': cfg.get('ollama', {}).get('model'), 'titles': profile.get('target_titles', [])},
                 'setup_needed': not onboarding.profile_ready(profile),
-                'version': __version__,
+                'version': __version__, 'build': BUILD,
                 'supervisor': panel,
                 'applying': self.applier.snapshot(),
                 'apply_ready': apply_readiness({**profile, 'standard_answers': standard}),
@@ -310,6 +335,9 @@ class AppState:
                 if question and str(answer).strip():
                     c.execute('INSERT OR REPLACE INTO application_answers VALUES (?,?,?,?)',
                               (question, question, str(answer).strip()[:1500], time.time()))
+                    learned = learned_standard(question, answer)
+                    if learned:   # answered in a form: the next form gets it automatically
+                        c.execute("INSERT OR REPLACE INTO app_settings VALUES (?,?)", ('std.' + learned[0], learned[1]))
             c.commit()
 
     def answers_action(self, data):
@@ -400,6 +428,20 @@ class AppState:
         self.update_job({'id': row['id'], 'opened': True})
         return {'ok': True, 'mode': 'window', 'letter': Path(files['letter']).name if files.get('letter') else None,
                 'resume': bool(files['resume'])}
+
+    def set_work_modes(self, data):
+        """Which arrangements to look for: remote, hybrid, on-site (hybrid/on-site near home)."""
+        modes = clean_modes(data.get('modes'))
+        if set(modes) - {'remote'} and not str(pipeline.load_yaml('profile.yaml').get('location') or '').strip():
+            raise ValueError('Add your city and state in Profile & résumé first, so hybrid and on-site jobs are near you')
+        with contextlib.closing(connection()) as c:
+            c.execute("INSERT OR REPLACE INTO app_settings VALUES ('work_modes',?)", (','.join(modes),))
+            # Jobs skipped only because of the old choice get scored again on the next search.
+            c.execute("UPDATE jobs SET score=NULL, score_reason=NULL, scoring_method=NULL WHERE scoring_method='remote_filter'")
+            c.commit()
+        with self.lock:
+            self.next_search = time.time()
+        return {'ok': True, 'modes': modes}
 
     def save_letter(self, data):
         """Save the current cover note as PDF or Word in Downloads/Job Agent letters."""
@@ -498,6 +540,11 @@ class AppState:
         cfg_path = ROOT / 'config.yaml'
         cfg = yaml.safe_load(cfg_path.read_text(encoding='utf-8-sig')) or {}
         cfg['searches'] = onboarding.searches_for(profile)
+        with contextlib.closing(connection()) as c:
+            modes = clean_modes((profile.get('requirements') or {}).get('work_modes') or ['remote'])
+            c.execute("INSERT OR REPLACE INTO app_settings VALUES ('work_modes',?)", (','.join(modes),))
+            c.execute("UPDATE jobs SET score=NULL, score_reason=NULL, scoring_method=NULL WHERE scoring_method='remote_filter'")
+            c.commit()
         backup_and_write(cfg_path, yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True, width=100))
         with self.lock:
             self.last_started = 0
@@ -543,9 +590,18 @@ class AppState:
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows "reuse address" lets a second copy share the port and answer for the old one.
+    allow_reuse_address = sys.platform != 'win32'
+
     def __init__(self, address, state):
         self.state = state
         super().__init__(address, Handler)
+
+    def server_bind(self):
+        if sys.platform == 'win32':
+            import socket
+            self.socket.setsockopt(socket.SOL_SOCKET, getattr(socket, 'SO_EXCLUSIVEADDRUSE', -5), 1)
+        super().server_bind()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -622,6 +678,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = state.update_job(data)
             elif self.path == '/api/open':
                 result = state.open_job(data)
+            elif self.path == '/api/work-modes':
+                result = state.set_work_modes(data)
             elif self.path == '/api/answers':
                 result = state.answers_action(data)
             elif self.path == '/api/apply':
@@ -677,10 +735,23 @@ def launch():
             content=response.json()
             if 'jobs' not in content or 'search' not in content:
                 raise ValueError('Different service')
-            if not args.no_browser: window.open_window(url, not args.tab)
-            return
         except Exception:
             raise RuntimeError(f'Port {args.port} is busy; choose another --port')
+        if content.get('build') == BUILD:
+            if not args.no_browser: window.open_window(url, not args.tab)
+            return
+        # An older copy is running (the app was updated): stop it and start this one.
+        token = re.search(r'APP_TOKEN="([^"]+)"', requests.get(url+'/session.js',timeout=2).text).group(1)
+        requests.post(url+'/api/shutdown',json={},headers={'X-App-Token':token},timeout=5)
+        for _ in range(40):
+            time.sleep(.25)
+            try:
+                server = Server(('127.0.0.1',args.port),state)
+                break
+            except OSError:
+                pass
+        else:
+            raise RuntimeError('The older Job Goblin did not close; quit it and start again')
     def scheduler():
         while not state.stopping:
             state.tick()

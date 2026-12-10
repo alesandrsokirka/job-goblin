@@ -209,3 +209,9 @@ Task Scheduler: https://learn.microsoft.com/en-us/powershell/module/scheduledtas
 - Pickers (react-select) are chosen from their own opened list, with "City, ST" mapped to
   a matching city or the state's full name; all pickers are closed after filling so the
   first click on Submit works.
+- Work arrangements: choose Remote / Hybrid / On-site at the top of the app (or in setup).
+  Hybrid and on-site roles are searched and kept only near your city/state; remote stays the default.
+- Standard answers (work authorization, sponsorship, salary) are also learned from what you type
+  in an application form, so the next form gets them automatically.
+- Starting the app while an older copy is running replaces that copy (code fingerprint check);
+  on Windows the port is bound exclusively so two copies can't share it.

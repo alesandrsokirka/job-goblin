@@ -16,7 +16,7 @@ import yaml
 from job_agent import db, digest, direct, news, onboarding, supervisor
 from job_agent.brain import Brain
 from job_agent.runtime import AlreadyRunning, run_lock
-from job_agent.remote import confirmed_remote, remote_required
+from job_agent.remote import exclusion_reason, expand_searches, mode_allowed, work_modes
 from job_agent.scrapers import ashby, greenhouse, indeed, lever, linkedin
 
 ROOT = Path(__file__).resolve().parent
@@ -140,6 +140,7 @@ def pipeline(cfg, profile, conn, dry_run=False):
     deadline = start + cfg.get('max_runtime_minutes', 25) * 60
     supervisor.apply_overrides(cfg, conn)
     paused = {} if dry_run else supervisor.paused_sources(conn)
+    modes, home = work_modes(cfg, profile, conn), str(profile.get('location') or '')
     if dry_run:
         raw, sources, errors = copy.deepcopy(SAMPLE_JOBS), [{'source': 'offline samples', 'status': 'success', 'count': len(SAMPLE_JOBS)}], []
     else:
@@ -149,12 +150,14 @@ def pipeline(cfg, profile, conn, dry_run=False):
             cfg['posted_within_hours'] = min(cfg.get('max_lookback_hours', 168),
                 max(cfg.get('posted_within_hours', 48), elapsed_hours))
         discovered = direct.discovered_boards(conn) if cfg.get('direct_links', True) else []
-        raw, sources, errors = collect_jobs(cfg, paused, discovered)
+        search_cfg = {**cfg, 'searches': expand_searches(cfg.get('searches'), modes, home)}
+        raw, sources, errors = collect_jobs(search_cfg, paused, discovered)
         supervisor.record_sources(conn, sources)
     added = sum(db.save_job(conn, job) for job in raw if job.get('id') and job.get('title'))
-    brain = Brain(cfg, profile)
+    # Scoring treats remote as a hard requirement only when remote is the only choice.
+    requirements = {**(profile.get('requirements') or {}), 'needs_remote': modes == ['remote']}
+    brain = Brain(cfg, {**profile, 'requirements': requirements})
     brain.examples = supervisor.feedback_examples(conn)
-    only_remote = remote_required(cfg, profile)
     processed, description_failed = 0, 'linkedin' in paused
     blacklist = [str(s).lower() for s in cfg.get('blacklist_keywords', [])]
     for job in db.pending_jobs(conn, cfg.get('max_new_jobs_per_run', 35)):
@@ -178,8 +181,8 @@ def pipeline(cfg, profile, conn, dry_run=False):
                 log.warning('%s', errors[-1])
                 continue
         text = (job.get('title', '') + ' ' + (job.get('description') or '')).lower()
-        if only_remote and not confirmed_remote(job):
-            job.update(score=0, score_reason='Excluded: fully remote work is not confirmed', scoring_method='remote_filter')
+        if not mode_allowed(job, modes, home):
+            job.update(score=0, score_reason=exclusion_reason(job, modes, home), scoring_method='remote_filter')
         elif any(term in text for term in blacklist):
             job.update(score=0, score_reason='Excluded by configured blacklist', scoring_method='filter')
         else:
@@ -200,14 +203,13 @@ def pipeline(cfg, profile, conn, dry_run=False):
         for job in db.jobs_needing_stories(conn, cfg.get('min_score', 55), cfg.get('max_story_picks', 20)):
             if time.monotonic() >= deadline or not brain.online:
                 break
-            if only_remote and not confirmed_remote(job):
+            if not mode_allowed(job, modes, home):
                 continue
             ids = brain.choose_stories(job)
             if ids:
                 db.save_story_ids(conn, job['id'], ids)
     top = db.undelivered_matches(conn, cfg.get('min_score', 55))
-    if only_remote:
-        top = [job for job in top if confirmed_remote(job)]
+    top = [job for job in top if mode_allowed(job, modes, home)]
     if top and brain.online and not dry_run:
         context = news.fetch_context(cfg)
         if context:

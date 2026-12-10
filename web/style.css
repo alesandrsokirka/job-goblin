@@ -42,3 +42,7 @@ dialog.wizard{width:min(640px,94vw)}.wizard .field{margin:14px 0}.wizard input:n
 .missing-list{margin:0 0 12px 18px;padding:0;line-height:1.6;font-size:.9rem}
 .answers-h{font-size:.8rem;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);margin:16px 0 4px}.answer-row.needs label{color:#b8620f;font-weight:600}.answer-row select{padding:6px 8px;border:1px solid #cfd8d6;border-radius:7px}
 .tag.dup{background:#fdecea;color:#a0342a}
+.mode-pills{display:flex;align-items:center;gap:4px;letter-spacing:0}.mode-pills span{font-size:.7rem;color:var(--muted);margin-right:4px}
+.mode-pills button{padding:5px 11px;border-radius:30px;font-size:.72rem;font-weight:600;background:#fff;color:var(--muted);border:1px solid var(--line)}
+.mode-pills button.on{background:#e4eeeb;color:var(--teal);border-color:#b8d0c9}.mode-pills button.on::before{content:'✓ '}
+.mode-checks{display:flex;gap:18px}.mode-checks label{display:flex;gap:6px;align-items:center}.tag.mode{background:#eef2f6;color:#3d5570}

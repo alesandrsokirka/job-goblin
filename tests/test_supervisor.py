@@ -764,3 +764,55 @@ class DuplicateApplicationTests(AppSetupTests):
         self.assertEqual('duplicate', result['mode'])
         self.state.update_job({'id': 'li:1', 'status': 'new'})
         self.assertNotIn('li:1', {j['id'] for j in self.state.snapshot()['jobs']})   # new copies are hidden
+
+
+class WorkModeTests(AppSetupTests):
+    def test_modes_filter_jobs_and_searches(self):
+        from job_agent import remote
+        home = 'Seattle, WA'
+        hybrid = {'location': 'Seattle, WA', 'description': 'Hybrid: 2 days in office'}
+        far = {'location': 'Austin, TX', 'description': 'On-site'}
+        self.assertEqual('hybrid', remote.work_mode(hybrid))
+        self.assertFalse(remote.mode_allowed(hybrid, ['remote'], home))
+        self.assertTrue(remote.mode_allowed(hybrid, ['remote', 'hybrid'], home))
+        self.assertFalse(remote.mode_allowed(far, ['onsite'], home))          # on-site, but not near home
+        self.assertTrue(remote.mode_allowed({'location': 'Bellevue, Washington'}, ['onsite'], home))
+        searches = [{'keywords': 'data engineer', 'location': 'United States', 'remote_only': True}]
+        self.assertEqual(['United States', 'Seattle, WA'],
+                         [s['location'] for s in remote.expand_searches(searches, ['remote', 'onsite'], home)])
+        self.assertEqual(['Seattle, WA'], [s['location'] for s in remote.expand_searches(searches, ['hybrid'], home)])
+
+    def test_choosing_modes_in_the_app(self):
+        (self.root / 'profile.yaml').write_text(yaml.safe_dump({'name': 'Jordan', 'location': 'Seattle, WA', 'skills': ['SQL']}), encoding='utf-8')
+        with contextlib.closing(app.connection()) as c:
+            db.save_job(c, {'id': 'r', 'board': 'greenhouse', 'title': 'Data Engineer', 'company': 'A', 'location': 'Remote - US',
+                            'url': 'https://example.com/r', 'score': 80})
+            db.save_job(c, {'id': 'h', 'board': 'greenhouse', 'title': 'Data Engineer', 'company': 'B', 'location': 'Seattle, WA',
+                            'description': 'Hybrid role', 'url': 'https://example.com/h', 'score': 80})
+            c.execute("UPDATE jobs SET score=0, scoring_method='remote_filter' WHERE id='h'")
+            c.commit()
+        self.assertEqual({'r'}, {j['id'] for j in self.state.snapshot()['jobs']})        # remote only by default
+        self.assertEqual(['remote', 'hybrid'], self.state.set_work_modes({'modes': ['hybrid', 'remote', 'bogus']})['modes'])
+        with contextlib.closing(app.connection()) as c:
+            self.assertIsNone(c.execute("SELECT score FROM jobs WHERE id='h'").fetchone()[0])   # re-scored next search
+            c.execute("UPDATE jobs SET score=80 WHERE id='h'"); c.commit()
+        jobs = {j['id']: j for j in self.state.snapshot()['jobs']}
+        self.assertEqual({'r', 'h'}, set(jobs))
+        self.assertEqual('Hybrid', jobs['h']['work_mode'])
+        (self.root / 'profile.yaml').write_text(yaml.safe_dump({'name': 'Jordan', 'skills': ['SQL']}), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            self.state.set_work_modes({'modes': ['onsite']})                        # needs a home city
+
+
+class LearnedStandardTests(AppSetupTests):
+    def test_form_answers_fill_standard_questions(self):
+        self.state.remember_answers({
+            'are you legally authorized to work in the united states': 'Yes',
+            'will you now or in the future require sponsorship for employment visa status': 'No, I will not',
+            'what are your salary requirements': '$120,000',
+            'where did you hear about us': 'Careers page'})
+        with contextlib.closing(app.connection()) as c:
+            self.assertEqual({'work_authorized': 'Yes', 'needs_sponsorship': 'No', 'salary': '$120,000'},
+                             {k: v for k, v in app.load_standard(c).items() if v})
+        self.assertIsNone(app.learned_standard('are you authorized to work in the us', 'Maybe'))
+        self.assertTrue(app.BUILD)
