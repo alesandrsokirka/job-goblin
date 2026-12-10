@@ -1,0 +1,18 @@
+# Personal data: never committed
+profile.yaml
+jobs.db
+jobs.db-*
+resume/
+backups/
+logs/
+output/
+.browser-profile/
+.apply-profile/
+*.lock
+
+# Local environment and build output
+.venv/
+__pycache__/
+*.pyc
+dist/
+_backup_before_supervisor/

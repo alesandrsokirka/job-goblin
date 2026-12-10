@@ -1,0 +1,65 @@
+"""Read public employer job boards using Greenhouse's documented GET API."""
+import html
+import re
+from urllib.parse import urlsplit
+
+import requests
+from bs4 import BeautifulSoup
+from job_agent.remote import confirmed_remote, remote_required
+
+
+def location_matches(location, searches, description=''):
+    value = location.lower()
+    if remote_required({'searches': searches}):
+        if not confirmed_remote({'location': location, 'description': description}):
+            return False
+    cities = [s.get('location', '').split(',')[0].strip().lower() for s in searches]
+    if any(city and re.search(r'\b' + re.escape(city) + r'\b', value) for city in cities):
+        return True
+    if value.strip() in {'us', 'u.s.', 'usa', 'united states', 'united states of america'}:
+        return True  # Country-only locations: details and scoring decide fit.
+    return 'remote' in value and bool(re.search(
+        r'\b(united states|u\.?s\.?a?|worldwide|global|anywhere|north america|americas|n?amer)\b', value))
+
+
+def title_matches(title, searches):
+    terms = [s.get('keywords', '').lower().strip() for s in searches]
+    terms += ['analytics engineer', 'business intelligence']
+    return any(term and term in title.lower() for term in terms) and \
+        not re.search(r'\b(intern|internship)\b', title, re.I)
+
+
+def search_board(token, company, searches, max_results=50):
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', token):
+        raise ValueError('Invalid Greenhouse board token')
+    url = f'https://boards-api.greenhouse.io/v1/boards/{token}/jobs'
+    response = requests.get(url, params={'content': 'true'}, timeout=(5, 30),
+                            headers={'User-Agent': 'PersonalJobAgent/2.0'})
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get('jobs'), list):
+        raise ValueError(f'{company}: unexpected public job board response')
+    jobs = []
+    # First run includes all matching open roles; future runs deduplicate IDs.
+    for item in sorted(payload['jobs'], key=lambda j: j.get('updated_at') or '', reverse=True):
+        title = item.get('title') or ''
+        location = (item.get('location') or {}).get('name') or ''
+        if not title_matches(title, searches):
+            continue
+        description = BeautifulSoup(html.unescape(item.get('content') or ''), 'html.parser').get_text('\n', strip=True)
+        if not location_matches(location, searches, description):
+            continue
+        link = item.get('absolute_url') or ''
+        parsed = urlsplit(link)
+        if not item.get('id') or parsed.scheme != 'https' or not parsed.hostname:
+            continue
+        published = item.get('first_published')
+        updated = item.get('updated_at')
+        date_label = f'Published {published[:10]}' if published else f'Updated {updated[:10]}' if updated else 'Open role; date unavailable'
+        description = BeautifulSoup(html.unescape(item.get('content') or ''), 'html.parser').get_text('\n', strip=True)
+        jobs.append({'id': f'greenhouse:{token}:{item["id"]}', 'board': 'greenhouse',
+                     'title': title, 'company': company, 'location': location,
+                     'url': link, 'posted': date_label, 'description': description})
+        if len(jobs) >= max_results:
+            break
+    return jobs

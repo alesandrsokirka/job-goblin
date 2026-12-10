@@ -1,0 +1,93 @@
+# ============================================================
+# Job Agent configuration — tuned for Data Analyst & Data Engineer
+# fully remote positions across the United States
+# ============================================================
+
+searches:
+  - keywords: "data engineer"
+    location: "United States"
+    remote_only: true
+  - keywords: "data analyst"
+    location: "United States"
+    remote_only: true
+  - keywords: "database operations analyst"
+    location: "United States"
+    remote_only: true
+  - keywords: "automation engineer"
+    location: "United States"
+    remote_only: true
+  - keywords: "BI analyst"
+    location: "United States"
+    remote_only: true
+
+boards:
+  greenhouse: true
+  lever: true
+  ashby: true
+  linkedin: true
+  indeed: true
+
+greenhouse:
+  employers:
+    - {token: stripe, name: Stripe}
+    - {token: reddit, name: Reddit}
+    - {token: discord, name: Discord}
+    - {token: doordashusa, name: DoorDash}
+    - {token: smartsheet, name: Smartsheet}
+    - {token: offerup, name: OfferUp}
+
+# Public Lever / Ashby employer boards (documented APIs; apply on the employer's site).
+lever:
+  companies: []          # e.g. - {token: palantir, name: Palantir}
+ashby:
+  companies:
+    - {token: snowflake, name: Snowflake}
+    - {token: supabase, name: Supabase}
+    - {token: openai, name: OpenAI}
+    - {token: zapier, name: Zapier}
+    - {token: clickhouse, name: ClickHouse}
+    - {token: notion, name: Notion}
+
+# For LinkedIn/Indeed matches, look up the same role on the employer's public
+# Greenhouse/Lever/Ashby board; confirmed boards join future searches.
+direct_links: true
+
+posted_within_hours: 48
+max_lookback_hours: 168
+max_results_per_search: 25
+min_score: 55
+max_cover_letters: 5
+max_new_jobs_per_run: 35
+max_runtime_minutes: 25
+
+blacklist_keywords:
+  - "commission only"
+  - "door to door"
+  - "10+ years"
+  - "internship"
+  - "unpaid"
+
+ollama:
+  url: "http://localhost:11434"
+  model: "qwen3:8b"
+  timeout: 120
+  score_tokens: 512
+  letter_tokens: 800
+
+indeed:
+  headless: true
+  domain: "www.indeed.com"
+
+output:
+  dir: "output"
+  open_in_browser: true
+
+cover_letter:
+  disclosure: "This note was prepared by an AI agent I built and run locally on my PC."
+
+news:
+  enabled: true
+  max_age_days: 14
+  feeds:
+    - "https://news.mit.edu/topic/mitartificial-intelligence2-rss.xml"
+    - "https://openai.com/news/rss.xml"
