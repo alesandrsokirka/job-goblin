@@ -203,3 +203,9 @@ Task Scheduler: https://learn.microsoft.com/en-us/powershell/module/scheduledtas
   options). Form answers are now saved as the person types and when the window closes;
   React-select pickers are read from their own control (fixes "+1" being stored).
   The window is raised to the foreground on Windows. App log: `logs/app.log`.
+- No duplicate applications: a role whose employer (suffixes like Inc ignored) and title
+  (`direct.same_role`) match an application already sent is hidden from Discover, flagged
+  "Already applied" elsewhere, and Apply asks before opening it again.
+- Pickers (react-select) are chosen from their own opened list, with "City, ST" mapped to
+  a matching city or the state's full name; all pickers are closed after filling so the
+  first click on Submit works.

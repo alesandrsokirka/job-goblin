@@ -730,3 +730,37 @@ class StandardAnswerTests(unittest.TestCase):
         fill, open_fields = aw.plan(fields, {'standard_answers': std}, '', {})
         self.assertEqual({'r:a': 'Yes', '2': 'No, I will not', '3': '$120,000'}, {k: v for k, v, _, _ in fill})
         self.assertEqual([], open_fields)
+
+
+class LocationOptionTests(unittest.TestCase):
+    def test_city_or_state_from_the_list(self):
+        from job_agent import apply_window as aw
+        states = ['I am outside of the United States', 'Alabama', 'California', 'San Jose, CA', 'Washington']
+        self.assertEqual('Washington', aw.location_option('Seattle, WA', states))
+        self.assertEqual('San Jose, CA', aw.location_option('San Jose, CA', states))
+        self.assertIsNone(aw.location_option('Paris', states))
+        field = {'key': '1', 'label': 'Working Location*', 'type': 'text', 'tag': 'input', 'combo': True,
+                 'options': states, 'empty': True}
+        fill, _ = aw.plan([field], {'location': 'Seattle, WA'}, '', {})
+        self.assertEqual([('1', 'Washington')], [(k, v) for k, v, _, _ in fill])
+
+
+class DuplicateApplicationTests(AppSetupTests):
+    def test_same_role_same_company_is_blocked_and_hidden(self):
+        remote = 'Remote - United States'
+        with contextlib.closing(app.connection()) as c:
+            db.save_job(c, {'id': 'gh:1', 'board': 'greenhouse', 'title': 'Senior Data Engineer', 'company': 'Acme Inc',
+                            'location': remote, 'url': 'https://job-boards.greenhouse.io/acme/jobs/1', 'score': 80})
+            db.save_job(c, {'id': 'li:1', 'board': 'linkedin', 'title': 'Sr. Data Engineer', 'company': 'Acme',
+                            'location': remote, 'url': 'https://www.linkedin.com/jobs/view/1', 'score': 80})
+            db.save_job(c, {'id': 'li:2', 'board': 'linkedin', 'title': 'Data Analyst', 'company': 'Acme',
+                            'location': remote, 'url': 'https://www.linkedin.com/jobs/view/2', 'score': 80})
+        self.state.update_job({'id': 'gh:1', 'status': 'applied'})
+        self.state.update_job({'id': 'li:1', 'status': 'saved'})
+        jobs = {j['id']: j for j in self.state.snapshot()['jobs']}
+        self.assertIsNone(jobs['li:2']['applied_before'])               # a different role is fine
+        self.assertEqual('gh:1', jobs['li:1']['applied_before']['id'])  # saved copy is flagged, not hidden
+        result = self.state.apply({'id': 'li:1', 'note': 'Hi'})
+        self.assertEqual('duplicate', result['mode'])
+        self.state.update_job({'id': 'li:1', 'status': 'new'})
+        self.assertNotIn('li:1', {j['id'] for j in self.state.snapshot()['jobs']})   # new copies are hidden

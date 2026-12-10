@@ -211,6 +211,34 @@ def question_key(label):
     return re.sub(r'[^a-z0-9]+', ' ', re.sub(r'[*✱]', '', str(label or '').lower())).strip()[:200]
 
 
+US_STATES = {
+    'AL': 'Alabama', 'AK': 'Alaska', 'AZ': 'Arizona', 'AR': 'Arkansas', 'CA': 'California', 'CO': 'Colorado',
+    'CT': 'Connecticut', 'DE': 'Delaware', 'DC': 'District of Columbia', 'FL': 'Florida', 'GA': 'Georgia',
+    'HI': 'Hawaii', 'ID': 'Idaho', 'IL': 'Illinois', 'IN': 'Indiana', 'IA': 'Iowa', 'KS': 'Kansas',
+    'KY': 'Kentucky', 'LA': 'Louisiana', 'ME': 'Maine', 'MD': 'Maryland', 'MA': 'Massachusetts', 'MI': 'Michigan',
+    'MN': 'Minnesota', 'MS': 'Mississippi', 'MO': 'Missouri', 'MT': 'Montana', 'NE': 'Nebraska', 'NV': 'Nevada',
+    'NH': 'New Hampshire', 'NJ': 'New Jersey', 'NM': 'New Mexico', 'NY': 'New York', 'NC': 'North Carolina',
+    'ND': 'North Dakota', 'OH': 'Ohio', 'OK': 'Oklahoma', 'OR': 'Oregon', 'PA': 'Pennsylvania', 'RI': 'Rhode Island',
+    'SC': 'South Carolina', 'SD': 'South Dakota', 'TN': 'Tennessee', 'TX': 'Texas', 'UT': 'Utah', 'VT': 'Vermont',
+    'VA': 'Virginia', 'WA': 'Washington', 'WV': 'West Virginia', 'WI': 'Wisconsin', 'WY': 'Wyoming'}
+LOCATION_QUESTION = re.compile(r'location|\bcity\b|\bstate\b|where (are|do) you (located|based|live|reside)|reside', re.I)
+
+
+def location_option(location, options):
+    """Pick the list entry for "City, ST": the city itself, else the state's full name."""
+    parts = [p.strip() for p in str(location or '').split(',') if p.strip()]
+    if not parts or not options:
+        return None
+    city = parts[0].lower()
+    state = US_STATES.get(parts[-1].upper()[:2]) if len(parts) > 1 else None
+    by_city = [o for o in options if o.lower().split(',')[0].strip() == city]
+    if by_city:
+        return by_city[0]
+    if state:
+        return next((o for o in options if o.strip().lower() == state.lower()), None)
+    return None
+
+
 def _names(profile):
     full = str(profile.get('name') or '').strip()
     parts = full.split()
@@ -227,6 +255,9 @@ def answer(field, profile, note, files):
         if re.search(r'resume|résumé|\bcv\b', text):
             return files.get('resume')
         return None
+    if field.get('options') and LOCATION_QUESTION.search(field.get('label') or '') and \
+            not re.search(r'country|relocat', field.get('label') or '', re.I):
+        return location_option(profile.get('location'), field['options'])
     if field.get('combo') and re.search(r'location|city', text) and not re.search(r'work(ing)? location', text):
         return str(profile.get('location') or '').strip() or None
     if field.get('combo') or kind in ('select', 'radio'):
@@ -625,6 +656,12 @@ class ApplyWindow:
             if self._put(page, key, value, field):
                 marks.append([key, BLUE if source == 'ai' else GREEN])
                 counts[source] += 1
+        # Leave no picker open: an open list swallows the first click on Submit.
+        try:
+            page.keyboard.press('Escape')
+            page.evaluate("() => { const a = document.activeElement; if (a && a !== document.body) a.blur(); }")
+        except Exception:
+            pass
         missing = [f['key'] for f in open_fields if f['key'] not in ai and f.get('required')]
         marks += [[key, ORANGE] for key in missing]
         # Watch the questions that weren't standard profile fields, to remember the answers.
@@ -674,17 +711,25 @@ class ApplyWindow:
             elif field['type'] == 'select':
                 target.select_option(label=value)
             elif field.get('combo'):
-                # Type, then pick from this picker's own list (cities load as you type).
-                typed = value.split(',')[0].strip() if not field.get('options') else value
+                # Open the picker and choose from its own list; type to search only when needed.
                 target.click()
-                target.fill(typed)
+                options = []
                 for _ in range(6):
-                    page.wait_for_timeout(400)
+                    page.wait_for_timeout(300)
                     options = page.evaluate(LISTBOX, key)
                     if options:
                         break
-                choice = match_option(value, options) or next(
-                    (o for o in options if o.lower().startswith(typed.lower())), None)
+                choice = match_option(value, options) or location_option(value, options)
+                typed = value.split(',')[0].strip()
+                if not choice:   # long lists (cities) load as you type
+                    target.fill(typed)
+                    for _ in range(6):
+                        page.wait_for_timeout(400)
+                        options = page.evaluate(LISTBOX, key)
+                        if options:
+                            break
+                    choice = match_option(value, options) or location_option(value, options) or next(
+                        (o for o in options if o.lower().startswith(typed.lower())), None)
                 if not choice:
                     target.fill('')
                     page.keyboard.press('Escape')

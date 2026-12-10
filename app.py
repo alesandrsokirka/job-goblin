@@ -87,6 +87,27 @@ def load_standard(c):
     return {r[0][4:]: r[1] for r in c.execute("SELECT key, value FROM app_settings WHERE key LIKE 'std.%'") if r[1]}
 
 
+def employer_key(name):
+    """'Acme, Inc.' and 'Acme' are the same employer."""
+    return (direct.slugs(name) or [direct.company_key(name)])[0]
+
+
+def applied_roles(c):
+    """Roles already applied to: [(company_key, title, applied_at, job_id)]."""
+    return [(employer_key(r[1]), r[2], r[3], r[0]) for r in c.execute(
+        '''SELECT j.id, j.company, j.title, COALESCE(a.applied_at, j.first_seen) FROM jobs j
+           LEFT JOIN app_jobs a ON a.job_id=j.id WHERE a.status='applied' OR j.applied=1''')]
+
+
+def applied_before(job, roles):
+    """The earlier application to the same role at the same company (any job board), or None."""
+    key = employer_key(job.get('company'))
+    for company, title, when, job_id in roles:
+        if job_id != job.get('id') and company == key and direct.same_role(job.get('title') or '', title or ''):
+            return {'id': job_id, 'title': title, 'date': time.strftime('%b %d, %Y', time.localtime(when or 0))}
+    return None
+
+
 def apply_readiness(profile, ai_online=None):
     """What applications still need. 'missing' blocks applying; 'warnings' don't."""
     missing = []
@@ -233,6 +254,11 @@ class AppState:
             # The same role found on LinkedIn/Indeed and on the employer's board: keep the employer's copy.
             present = {j['id'] for j in jobs}
             jobs = [j for j in jobs if not (j['status'] == 'new' and j.get('direct_job_id') in present)]
+            # The same role at the same company you already applied to: hide new copies, flag the rest.
+            roles = applied_roles(c)
+            for j in jobs:
+                j['applied_before'] = applied_before(j, roles) if j['status'] != 'applied' else None
+            jobs = [j for j in jobs if not (j['status'] == 'new' and j['applied_before'])]
             queued = db.pending_count(c)
         summary = {}
         try:
@@ -348,6 +374,10 @@ class AppState:
             cfg = load_config(c)
         if not row:
             raise ValueError('Unknown job')
+        with contextlib.closing(connection()) as c:
+            earlier = applied_before(dict(row), applied_roles(c))
+        if earlier and not data.get('again'):
+            return {'ok': False, 'mode': 'duplicate', 'applied': earlier}
         profile = pipeline.load_yaml('profile.yaml')
         with contextlib.closing(connection()) as c:
             profile['standard_answers'] = load_standard(c)
