@@ -40,3 +40,4 @@ dialog.wizard{width:min(640px,94vw)}.wizard .field{margin:14px 0}.wizard input:n
 .answer-row label{font-size:13px;color:#3d4a4f}
 .answer-row input{padding:6px 8px;border:1px solid #cfd8d6;border-radius:7px}
 .missing-list{margin:0 0 12px 18px;padding:0;line-height:1.6;font-size:.9rem}
+.answers-h{font-size:.8rem;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);margin:16px 0 4px}.answer-row.needs label{color:#b8620f;font-weight:600}.answer-row select{padding:6px 8px;border:1px solid #cfd8d6;border-radius:7px}

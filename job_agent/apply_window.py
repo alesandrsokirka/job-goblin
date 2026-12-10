@@ -92,8 +92,8 @@ COLLECT = r"""() => {
       options: type === 'select' ? [...el.options].filter(o => o.value).map(o => clean(o.text)).slice(0, 200) : [],
       empty: type === 'file' ? !(el.files && el.files.length) : type === 'select' ? !el.value : !el.value};
     if (field.combo) {
-      const box = el.closest('[class*="container"], [class*="select"]');
-      const shown = box && box.querySelector('[class*="singleValue"], [class*="single-value"]');
+      const ctl = el.closest('[class*="control"]');
+      const shown = ctl && ctl.querySelector('[class*="singleValue"], [class*="single-value"]');
       if (shown && clean(shown.innerText)) field.empty = false;
     }
     out.push(field);
@@ -112,9 +112,14 @@ READ = r"""(keys) => {
     const el = document.querySelector(`[data-ja="${key}"]`);
     if (!el || el.type === 'file') continue;
     if (el.tagName === 'SELECT') { if (el.value) out[key] = el.options[el.selectedIndex].text.trim(); continue; }
-    const box = el.closest('[class*="container"], [class*="select"]');
-    const shown = box && box.querySelector('[class*="singleValue"], [class*="single-value"]');
-    out[key] = ((shown && shown.innerText) || el.value || '').trim();
+    const combo = el.getAttribute('role') === 'combobox' || el.hasAttribute('aria-autocomplete');
+    if (combo) {   // a picker's answer is the chosen option shown in its own control, never the search text
+      const ctl = el.closest('[class*="control"]');
+      const shown = ctl && ctl.querySelector('[class*="singleValue"], [class*="single-value"]');
+      if (shown && shown.innerText.trim()) out[key] = shown.innerText.trim();
+      continue;
+    }
+    out[key] = (el.value || '').trim();
   }
   return out;
 }"""
@@ -258,6 +263,24 @@ def answer(field, profile, note, files):
     return None
 
 
+STANDARD = (
+    # (key, pattern) checked in order; a question about needing sponsorship is not an authorization question.
+    ('needs_sponsorship', re.compile(r'(require|need|will you|now or in the future).{0,80}sponsor|sponsorship', re.I)),
+    ('work_authorized', re.compile(r'authori[sz]ed to work|legally (authori[sz]ed|eligible|able) to work|eligib\w* to work|'
+                                   r'right to work|work authori[sz]ation', re.I)),
+    ('salary', re.compile(r'salary|compensation|pay expectation|desired pay|expected pay', re.I)),
+)
+
+
+def standard_answer(label, standard):
+    """The person's saved answer to a common question (work authorization, sponsorship, salary)."""
+    for key, pattern in STANDARD:
+        if pattern.search(label or ''):
+            value = str((standard or {}).get(key) or '').strip()
+            return value or None
+    return None
+
+
 def match_option(value, options):
     """The form option the value names (exact, then unique prefix/containment), or None."""
     want = str(value or '').strip().lower()
@@ -273,12 +296,17 @@ def match_option(value, options):
 def plan(fields, profile, note, files, remembered=None):
     """Rule and memory fills: ([(key, value, field, source)], [fields still open])."""
     remembered = remembered or {}
+    standard = profile.get('standard_answers') or {}
     fill, open_fields = [], []
     for field in fields:
         if not field.get('empty') or NEVER.search(field.get('label') or ''):
             continue
         label = field.get('label') or ''
         value, source = answer(field, profile, note, files), 'rule'
+        if not value and field.get('type') != 'file' and standard_answer(label, standard):
+            value, source = standard_answer(label, standard), 'memory'
+            if field.get('options'):
+                value = match_option(value, field['options'])
         if not value and DEMOGRAPHIC.search(label) and field.get('options'):
             value = next((o for o in field['options'] if DECLINE.search(o)), None)   # voluntary: decline
         if not value and field.get('type') != 'file':
@@ -376,6 +404,47 @@ def submitted(start_url, url, text, form_present):
     return bool(DONE_TEXT.search(text or '')) and not form_present
 
 
+def bring_to_front(title):
+    """Raise the application window above the app (Windows keeps background windows behind)."""
+    try:
+        import sys
+        if sys.platform == 'darwin':
+            import subprocess
+            subprocess.run(['osascript', '-e', 'tell application "Google Chrome for Testing" to activate'],
+                           timeout=5, capture_output=True)
+            return
+        if sys.platform != 'win32':
+            return
+        import ctypes
+        import ctypes.wintypes as wt
+        user32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+        def visit(hwnd, _):
+            size = user32.GetWindowTextLengthW(hwnd)
+            text = ctypes.create_unicode_buffer(size + 1)
+            user32.GetWindowTextW(hwnd, text, size + 1)
+            if user32.IsWindowVisible(hwnd) and text.value.endswith('Chrome for Testing') and \
+                    (not title or text.value.startswith(title[:40])):
+                found.append(hwnd)
+            return True
+        for _ in range(10):
+            user32.EnumWindows(visit, 0)
+            if found:
+                break
+            time.sleep(0.3)
+        if not found:
+            return
+        hwnd = found[0]
+        user32.ShowWindow(hwnd, 9)                       # SW_RESTORE
+        user32.keybd_event(0x12, 0, 0, 0)                # a key press lets this process change the foreground
+        user32.keybd_event(0x12, 0, 2, 0)
+        user32.SetForegroundWindow(hwnd)
+    except Exception as exc:
+        log.debug('bring to front: %s', exc)
+
+
 class ApplyWindow:
     """One browser window for applications, driven from a single worker thread.
 
@@ -435,7 +504,15 @@ class ApplyWindow:
                 if command == 'stop':
                     break
                 if context is not None and not context.pages:
-                    context.close()
+                    # The person closed the whole window.
+                    for item in tracked.values():
+                        self.save_answers(self._answers(item))
+                        if self.status.get(item['job_id'], {}).get('state') in ('open', 'filling'):
+                            self._set(item['job_id'], state='closed')
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
                     context, tracked = None, {}
                 if command == 'open':
                     try:
@@ -450,6 +527,8 @@ class ApplyWindow:
                         page = blank[0] if blank else context.new_page()
                         page.goto(item['url'], wait_until='domcontentloaded', timeout=45000)
                         page.bring_to_front()
+                        if not self.headless:
+                            bring_to_front(page.title())
                         item.update(start=page.url, filled_url=None, tries=0, labels={}, seen={})
                         tracked[page] = item
                         page.on('response', lambda r, item=item: self._response(item, r))
@@ -509,8 +588,11 @@ class ApplyWindow:
             page.evaluate(MARK, [[], 'Job Goblin: the employer confirmed your application. Marked as applied.'])
             return
         if item['labels']:
-            # Keep the person's latest answers so they can be remembered after submission.
+            # Remember the person's answers as they go, so closing the window loses nothing.
+            before = dict(item['seen'])
             item['seen'].update({k: v for k, v in page.evaluate(READ, list(item['labels'])).items() if v})
+            if item['seen'] != before:
+                self.save_answers(self._answers(item))
         # Fill once per page address, after the form has rendered (a few tries for slow pages).
         if state['form'] and item['filled_url'] != state['url'] and item['tries'] < 6:
             item['tries'] += 1

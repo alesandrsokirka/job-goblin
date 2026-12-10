@@ -76,9 +76,24 @@ def resume_file(profile):
     return str(sorted(usable, key=lambda p: p.suffix.lower() != '.pdf')[0]) if usable else None
 
 
+STANDARD_QUESTIONS = {
+    'work_authorized': 'Are you legally authorized to work in the United States? (Yes/No)',
+    'needs_sponsorship': 'Will you now or in the future require visa sponsorship? (Yes/No)',
+    'salary': 'Your salary expectation (e.g. $120,000)',
+}
+
+
+def load_standard(c):
+    return {r[0][4:]: r[1] for r in c.execute("SELECT key, value FROM app_settings WHERE key LIKE 'std.%'") if r[1]}
+
+
 def apply_readiness(profile, ai_online=None):
     """What applications still need. 'missing' blocks applying; 'warnings' don't."""
     missing = []
+    standard = profile.get('standard_answers') or {}
+    for key, question in STANDARD_QUESTIONS.items():
+        if not str(standard.get(key) or '').strip():
+            missing.append('Answer: ' + question.split(' (')[0])
     if not resume_file(profile):
         missing.append('Your résumé file (PDF or Word): employers need it, and the AI reads it to answer form questions')
     for key, text in (('name', 'Your full name'), ('email', 'Your email'), ('phone', 'Your phone number'),
@@ -186,6 +201,7 @@ class AppState:
             panel = supervisor.panel(c, cfg, self.interval)
             creator = (cfg.get('agent') or {}).get('creator')
             stats = db.agent_stats(c, cfg.get('min_score', 55))
+            standard = load_standard(c)
             rows = c.execute('''SELECT j.*, a.status AS app_status,a.note AS app_note,a.style,
                 a.variant,a.applied_at,a.opened_at FROM jobs j LEFT JOIN app_jobs a ON a.job_id=j.id
                 WHERE j.board!='sample' AND j.score>=? ORDER BY j.score DESC,j.first_seen DESC''',
@@ -236,7 +252,7 @@ class AppState:
                 'version': __version__,
                 'supervisor': panel,
                 'applying': self.applier.snapshot(),
-                'apply_ready': apply_readiness(profile),
+                'apply_ready': apply_readiness({**profile, 'standard_answers': standard}),
                 'ai': {'model': cfg.get('ollama', {}).get('model'),
                        'enabled': cfg.get('ollama', {}).get('enabled', True), 'job': self.ai_job.snapshot()}}
 
@@ -275,6 +291,13 @@ class AppState:
         with contextlib.closing(connection()) as c:
             if data.get('action') == 'delete':
                 c.execute('DELETE FROM application_answers WHERE question=?', (data.get('question'),))
+            elif data.get('action') == 'standard':
+                key, value = data.get('key'), str(data.get('answer') or '').strip()
+                if key not in STANDARD_QUESTIONS or len(value) > 200:
+                    raise ValueError('Unknown question')
+                if key != 'salary' and value not in ('Yes', 'No', ''):
+                    raise ValueError('Answer Yes or No')
+                c.execute("INSERT OR REPLACE INTO app_settings VALUES (?,?)", ('std.' + key, value))
             elif data.get('action') == 'save':
                 answer = str(data.get('answer') or '').strip()
                 if not answer or len(answer) > 1500:
@@ -283,7 +306,9 @@ class AppState:
                           (answer, time.time(), data.get('question')))
             c.commit()
             return {'answers': [{'question': r[0], 'answer': r[1]} for r in c.execute(
-                'SELECT question, answer FROM application_answers ORDER BY question')]}
+                'SELECT question, answer FROM application_answers ORDER BY question')],
+                    'standard': [{'key': k, 'question': q, 'answer': load_standard(c).get(k, '')}
+                                 for k, q in STANDARD_QUESTIONS.items()]}
 
     def remembered_answers(self):
         with contextlib.closing(connection()) as c:
@@ -324,6 +349,8 @@ class AppState:
         if not row:
             raise ValueError('Unknown job')
         profile = pipeline.load_yaml('profile.yaml')
+        with contextlib.closing(connection()) as c:
+            profile['standard_answers'] = load_standard(c)
         readiness = apply_readiness(profile)
         if not readiness['ready']:
             return {'ok': False, 'mode': 'blocked', **readiness}
@@ -597,6 +624,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def launch():
+    import logging
+    (ROOT / 'logs').mkdir(exist_ok=True)
+    logging.basicConfig(filename=ROOT / 'logs' / 'app.log', level=logging.INFO,
+                        format='%(asctime)s %(name)s %(levelname)s %(message)s')
     parser = argparse.ArgumentParser()
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--no-browser',action='store_true')

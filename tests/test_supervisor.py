@@ -625,6 +625,9 @@ class ApplyAppTests(AppSetupTests):
             'name': 'Jordan Lee', 'email': 'j@example.com', 'phone': '555-0100', 'location': 'Denver, CO',
             'resume_sources': {'pdf': str(cv)}, 'skills': ['SQL']}), encoding='utf-8')
         with contextlib.closing(app.connection()) as c:
+            for key, value in (('work_authorized', 'Yes'), ('needs_sponsorship', 'No'), ('salary', '$120,000')):
+                self.state.answers_action({'action': 'standard', 'key': key, 'answer': value})
+        with contextlib.closing(app.connection()) as c:
             db.save_job(c, {'id': 'gh:1', 'board': 'greenhouse', 'title': 'Data Engineer', 'company': 'Acme',
                             'location': 'Remote - United States',
                             'url': 'https://job-boards.greenhouse.io/acme/jobs/1', 'score': 80})
@@ -674,6 +677,8 @@ class ApplyReadinessTests(AppSetupTests):
         resume = Path(tempfile.mkdtemp()) / 'cv.pdf'
         full = {'name': 'Jordan Lee', 'email': 'j@example.com', 'phone': '555-0100', 'location': 'Denver, CO',
                 'resume_sources': {'pdf': str(resume)}, 'cover_letter_stories': [{'id': 's', 'body': 'x'}]}
+        self.assertEqual(3, sum(m.startswith('Answer:') for m in app.apply_readiness(full)['missing']))
+        full['standard_answers'] = {'work_authorized': 'Yes', 'needs_sponsorship': 'No', 'salary': '$120,000'}
         self.assertEqual(['Your résumé file'], [m.split(' (')[0] for m in app.apply_readiness(full)['missing']])
         resume.write_bytes(b'%PDF-1.4')
         ready = app.apply_readiness(full, ai_online=False)
@@ -706,3 +711,22 @@ class SubmitClickTests(unittest.TestCase):
         self.assertFalse(aw.sent_by_button({**state, 'errors': 2}, clicked + 1, clicked + 9))   # form shows errors
         self.assertFalse(aw.sent_by_button(state, clicked - 30, clicked + 9))         # POST happened before the click
         self.assertFalse(aw.sent_by_button({'submitAt': 0}, clicked + 1, clicked + 9))  # never pressed Submit
+
+
+class StandardAnswerTests(unittest.TestCase):
+    def test_standard_questions_fill_every_form(self):
+        from job_agent import apply_window as aw
+        std = {'work_authorized': 'Yes', 'needs_sponsorship': 'No', 'salary': '$120,000'}
+        self.assertEqual('Yes', aw.standard_answer('Are you legally authorized to work in the United States?*', std))
+        self.assertEqual('No', aw.standard_answer('Will you now or in the future require sponsorship for employment visa status (e.g., H-1B)?', std))
+        self.assertEqual('No', aw.standard_answer('Do you need visa sponsorship?', std))
+        self.assertEqual('$120,000', aw.standard_answer('What are your salary requirements?*', std))
+        self.assertIsNone(aw.standard_answer('Why do you want to work here?', std))
+        fields = [{'key': 'r:a', 'label': 'Are you authorized to work in the US?', 'type': 'radio', 'tag': 'radio',
+                   'options': ['Yes', 'No'], 'empty': True, 'combo': False},
+                  {'key': '2', 'label': 'Will you require sponsorship?', 'type': 'text', 'tag': 'input', 'combo': True,
+                   'options': ['Yes, I will require sponsorship', 'No, I will not'], 'empty': True},
+                  {'key': '3', 'label': 'Desired salary', 'type': 'text', 'tag': 'input', 'options': [], 'empty': True, 'combo': False}]
+        fill, open_fields = aw.plan(fields, {'standard_answers': std}, '', {})
+        self.assertEqual({'r:a': 'Yes', '2': 'No, I will not', '3': '$120,000'}, {k: v for k, v, _, _ in fill})
+        self.assertEqual([], open_fields)

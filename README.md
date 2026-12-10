@@ -197,3 +197,9 @@ Task Scheduler: https://learn.microsoft.com/en-us/powershell/module/scheduledtas
   submit button, the site accepted a POST afterwards (uploads, résumé parsing and
   analytics excluded), and no form errors are visible 2.5 s later. Also counted when the
   tab is closed right after a successful submit.
+- Standard questions (work authorization, sponsorship, salary) are answered once in
+  **Saved answers** (stored as `std.*` in `app_settings`), required before applying,
+  and filled into matching questions on every form (choices matched to the form's
+  options). Form answers are now saved as the person types and when the window closes;
+  React-select pickers are read from their own control (fixes "+1" being stored).
+  The window is raised to the foreground on Windows. App log: `logs/app.log`.

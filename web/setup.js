@@ -209,6 +209,26 @@
 
 
 // ---------------------------------------------------------------- saved form answers
+function renderStandard(list) {
+  const box = document.getElementById('standard-list'); box.innerHTML = '';
+  for (const item of list || []) {
+    const row = document.createElement('div'); row.className = 'answer-row';
+    const q = document.createElement('label'); q.textContent = item.question.split(' (')[0];
+    let input;
+    if (item.key === 'salary') { input = document.createElement('input'); input.placeholder = '$120,000'; }
+    else { input = document.createElement('select'); for (const v of ['', 'Yes', 'No']) { const o = document.createElement('option'); o.value = v; o.textContent = v || 'Choose…'; input.append(o); } }
+    input.value = item.answer || '';
+    if (!item.answer) row.classList.add('needs');
+    input.onchange = () => api('/api/answers', {action: 'standard', key: item.key, answer: input.value})
+      .then(r => { renderStandard(r.standard); toast('Saved. Every application form will use it.'); refresh(true); }).catch(e => toast(e.message));
+    const spacer = document.createElement('span');
+    row.append(q, input, spacer); box.append(row);
+  }
+}
+function openAnswers() {
+  return api('/api/answers', {}).then(r => { renderStandard(r.standard); renderAnswers(r.answers); document.getElementById('answers').showModal(); })
+    .catch(e => toast(e.message));
+}
 function renderAnswers(list) {
   const box = document.getElementById('answers-list');
   box.innerHTML = list.length ? '' : '<p class="muted">Nothing yet. Answer the orange questions in the application window once; they appear here.</p>';
@@ -223,8 +243,7 @@ function renderAnswers(list) {
     row.append(q, input, del); box.append(row);
   }
 }
-document.getElementById('answers-open').onclick = () => api('/api/answers', {})
-  .then(r => { renderAnswers(r.answers); document.getElementById('answers').showModal(); }).catch(e => toast(e.message));
+document.getElementById('answers-open').onclick = openAnswers;
 
 
 // ---------------------------------------------------------------- what applying still needs
@@ -233,9 +252,17 @@ window.showMissing = ready => {
   const list = document.getElementById('missing-list'); list.innerHTML = '';
   for (const m of ready.missing || []) { const li = document.createElement('li'); li.textContent = m; list.append(li); }
   document.getElementById('missing-warnings').textContent = (ready.warnings || []).join('. ') + ((ready.warnings || []).length ? '.' : '');
-  const dlg = document.getElementById('missing-dialog'); if (!dlg.open) dlg.showModal();
+  const dlg = document.getElementById('missing-dialog');
+  const profileGaps = (ready.missing || []).some(m => !m.startsWith('Answer:'));
+  dlg.dataset.profile = profileGaps ? '1' : '0';
+  document.getElementById('missing-fix').textContent = profileGaps ? 'Open Profile & résumé' : 'Answer now';
+  if (!dlg.open) dlg.showModal();
 };
-document.getElementById('missing-fix').onclick = () => { document.getElementById('missing-dialog').close(); document.getElementById('profile-open').click(); };
+document.getElementById('missing-fix').onclick = () => {
+  const missing = document.getElementById('missing-dialog').dataset.profile === '1';
+  document.getElementById('missing-dialog').close();
+  if (missing) document.getElementById('profile-open').click(); else openAnswers();
+};
 const previousHook = window.onAppData;
 window.onAppData = d => {
   if (previousHook) previousHook(d);
