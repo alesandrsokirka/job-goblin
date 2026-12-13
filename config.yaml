@@ -26,6 +26,8 @@ boards:
   ashby: true
   linkedin: true
   indeed: true
+  remotive: true     # remote-job site; read at most 4 times a day, as it asks
+  himalayas: true    # remote-job site with a public API
 
 greenhouse:
   employers:

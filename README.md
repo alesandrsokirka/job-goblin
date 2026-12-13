@@ -215,3 +215,10 @@ Task Scheduler: https://learn.microsoft.com/en-us/powershell/module/scheduledtas
   in an application form, so the next form gets them automatically.
 - Starting the app while an older copy is running replaces that copy (code fingerprint check);
   on Windows the port is bound exclusively so two copies can't share it.
+- More jobs, legitimately: a built-in catalog of ~80 employer boards (Greenhouse/Lever/Ashby,
+  `job_agent/catalog.py`, off with `catalog_boards: false`); Remotive and Himalayas public APIs
+  (`boards.remotive` / `boards.himalayas`, Remotive read at most 4×/day as it asks); LinkedIn jobs
+  whose description is rate-limited are scored from title/company/location ("Title only").
+- Add a job by link: paste a LinkedIn, Greenhouse, Lever, Ashby or any careers-page link above
+  the list; the app reads that one public page (schema.org JobPosting for other sites), scores
+  it, and always shows it. It never signs in to LinkedIn or works around blocks.

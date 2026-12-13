@@ -69,6 +69,13 @@ def _check_page(soup):
         raise SourceError("LinkedIn requires sign-in or verification; search stopped.")
 
 
+def _remote_label(location, remote_only):
+    """LinkedIn's own Remote filter (f_WT=2) already chose these; keep that fact with the job."""
+    if remote_only and "remote" not in location.lower():
+        return ("Remote - " + location).strip(" -")
+    return location
+
+
 def search(keywords: str, location: str, posted_within_hours: int = 24,
            max_results: int = 25, remote_only: bool = False,
            max_pages: int = 10) -> list[dict]:
@@ -116,7 +123,7 @@ def search(keywords: str, location: str, posted_within_hours: int = 24,
                 "board": "linkedin",
                 "title": title.get_text(" ", strip=True),
                 "company": company.get_text(" ", strip=True) if company else "",
-                "location": location_element.get_text(" ", strip=True) if location_element else "",
+                "location": _remote_label(location_element.get_text(" ", strip=True) if location_element else "", remote_only),
                 "url": f"https://www.linkedin.com/jobs/view/{job_id}/",
                 "posted": (posted.get("datetime") or posted.get_text(strip=True)) if posted else "",
                 "description": "",

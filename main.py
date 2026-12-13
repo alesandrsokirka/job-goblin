@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect jobs, score locally and prepare candid AI-disclosed application notes."""
 import argparse
+import concurrent.futures
 import copy
 import datetime as dt
 import json
@@ -16,8 +17,9 @@ import yaml
 from job_agent import db, digest, direct, news, onboarding, supervisor
 from job_agent.brain import Brain
 from job_agent.runtime import AlreadyRunning, run_lock
+from job_agent.catalog import CATALOG
 from job_agent.remote import exclusion_reason, expand_searches, mode_allowed, work_modes
-from job_agent.scrapers import ashby, greenhouse, indeed, lever, linkedin
+from job_agent.scrapers import feeds, ashby, greenhouse, indeed, lever, linkedin
 
 ROOT = Path(__file__).resolve().parent
 log = logging.getLogger('agent')
@@ -65,7 +67,8 @@ def employer_sources(cfg, discovered=()):
     boards, seen, out = cfg.get('boards', {}), set(), []
     configured = [(ats, e) for ats, section in (('greenhouse', 'employers'), ('lever', 'companies'), ('ashby', 'companies'))
                   for e in (cfg.get(ats) or {}).get(section) or []]
-    for ats, employer in configured + [(d['ats'], d) for d in discovered]:
+    catalog = [(ats, {'token': token, 'name': name}) for ats, token, name in CATALOG] if cfg.get('catalog_boards', True) else []
+    for ats, employer in configured + [(d['ats'], d) for d in discovered] + catalog:
         if not boards.get(ats, ats != 'greenhouse') or (ats, employer['token']) in seen:
             continue
         seen.add((ats, employer['token']))
@@ -78,20 +81,48 @@ def collect_jobs(cfg, paused=None, discovered=()):
     jobs, results, errors, disabled = [], [], [], set()
     paused = paused or {}
     boards = cfg.get('boards', {})
+    def read_board(source):
+        ats, token, name = source
+        try:
+            return source, EMPLOYER_BOARDS[ats].search_board(token, name, cfg.get('searches', [])), None
+        except Exception as exc:
+            return source, [], exc
+    todo = []
     for ats, token, name in employer_sources(cfg, discovered):
-        label = f'{ats.title()}: {name}'
         key = f'{ats}:{token}'
         if key in paused:
-            results.append({'source': label, 'board': key, 'status': 'paused', 'count': 0, 'until': paused[key]})
+            results.append({'source': f'{ats.title()}: {name}', 'board': key, 'status': 'paused', 'count': 0, 'until': paused[key]})
+        else:
+            todo.append((ats, token, name))
+    # Public job-board APIs: a few at a time keeps a run short without hammering anyone.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        for (ats, token, name), found, exc in pool.map(read_board, todo):
+            label, key = f'{ats.title()}: {name}', f'{ats}:{token}'
+            if exc is None:
+                jobs.extend(found)
+                results.append({'source': label, 'board': key, 'status': 'success', 'count': len(found)})
+            else:
+                log.warning('%s: %s', label, exc)
+                errors.append(f'{label}: {exc}')
+                results.append({'source': label, 'board': key, 'status': 'failed', 'count': 0, 'error': str(exc)})
+    remote_searches = [x for x in cfg.get('searches', []) if x.get('remote_only', True)]
+    for name in feeds.SOURCES:
+        if not boards.get(name) or not remote_searches:
+            continue
+        label = name.title() + ' (remote jobs)'
+        if name in paused:
+            results.append({'source': label, 'board': name, 'status': 'paused', 'count': 0, 'until': paused[name]})
             continue
         try:
-            found = EMPLOYER_BOARDS[ats].search_board(token, name, cfg.get('searches', []))
+            found = feeds.search(name, remote_searches)
+            if found is None:
+                continue   # read recently; these sites ask for few requests
             jobs.extend(found)
-            results.append({'source': label, 'board': key, 'status': 'success', 'count': len(found)})
+            results.append({'source': label, 'board': name, 'status': 'success', 'count': len(found)})
         except Exception as exc:
             log.warning('%s: %s', label, exc)
             errors.append(f'{label}: {exc}')
-            results.append({'source': label, 'board': key, 'status': 'failed', 'count': 0, 'error': str(exc)})
+            results.append({'source': label, 'board': name, 'status': 'failed', 'count': 0, 'error': str(exc)})
     for board in ('linkedin', 'indeed'):
         if boards.get(board) and board in paused and cfg.get('searches'):
             results.append({'source': board.title() + ' (all searches)', 'board': board,
@@ -164,22 +195,23 @@ def pipeline(cfg, profile, conn, dry_run=False):
         if time.monotonic() >= deadline:
             errors.append('Run time budget reached; remaining jobs are saved for the next run.')
             break
+        title_only = False
         if job['board'] == 'linkedin' and not job.get('description'):
-            if description_failed:
-                continue
-            try:
-                job['description'] = linkedin.fetch_description(job)
-            except Exception as exc:
-                if getattr(exc, 'status_code', None) in (404, 410):
-                    job.update(score=0, score_reason='Posting is no longer available', scoring_method='expired')
-                    db.save_score(conn, job)
-                    processed += 1
-                    continue
-                description_failed = True
-                supervisor.record_failure(conn, 'linkedin', str(exc))
-                errors.append(f'LinkedIn descriptions unavailable: {exc}. These jobs stay queued for a later run.')
-                log.warning('%s', errors[-1])
-                continue
+            if not description_failed:
+                try:
+                    job['description'] = linkedin.fetch_description(job)
+                except Exception as exc:
+                    if getattr(exc, 'status_code', None) in (404, 410):
+                        job.update(score=0, score_reason='Posting is no longer available', scoring_method='expired')
+                        db.save_score(conn, job)
+                        processed += 1
+                        continue
+                    description_failed = True
+                    supervisor.record_failure(conn, 'linkedin', str(exc))
+                    errors.append(f'LinkedIn descriptions unavailable: {exc}. Jobs are scored from title, company and location for now.')
+                    log.warning('%s', errors[-1])
+            # Blocked or rate-limited: judge it from the title, company and location instead of hiding it.
+            title_only = not job.get('description')
         text = (job.get('title', '') + ' ' + (job.get('description') or '')).lower()
         if not mode_allowed(job, modes, home):
             job.update(score=0, score_reason=exclusion_reason(job, modes, home), scoring_method='remote_filter')
@@ -188,6 +220,10 @@ def pipeline(cfg, profile, conn, dry_run=False):
         else:
             job['score'], job['score_reason'] = brain.score(job)
             job.setdefault('scoring_method', 'ollama' if brain.online else 'keywords')
+            if title_only:
+                job['scoring_method'] = 'title_only'
+                job['score_reason'] = ('Scored from title, company and location (LinkedIn description unavailable). '
+                                       + (job.get('score_reason') or ''))[:350]
         db.save_score(conn, job)
         processed += 1
         log.info('Scored %s: %s @ %s', job['score'], job['title'], job['company'])

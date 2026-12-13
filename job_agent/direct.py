@@ -125,7 +125,7 @@ def _board_postings(ats, token, company):
 def link_jobs(conn, min_score, limit=15, deadline=None):
     """Find employer-site postings for the best LinkedIn/Indeed matches."""
     ensure(conn)
-    rows = conn.execute('''SELECT id, title, company FROM jobs WHERE board IN ('linkedin','indeed')
+    rows = conn.execute('''SELECT id, title, company FROM jobs WHERE board IN ('linkedin','indeed','remotive','himalayas')
         AND score>=? AND direct_checked IS NULL AND applied=0 ORDER BY score DESC, first_seen DESC LIMIT ?''',
                         (min_score, limit)).fetchall()
     boards, linked = {}, 0

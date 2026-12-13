@@ -300,3 +300,22 @@ window.onAppData = d => {
   const hook = window.onAppData;
   window.onAppData = d => { if (hook) hook(d); if (d.profile && d.profile.work_modes) paint(d.profile.work_modes); };
 })();
+
+
+// ---------------------------------------------------------------- add a job by link
+(() => {
+  const form = document.getElementById('add-link'), input = document.getElementById('add-link-url');
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true; button.textContent = 'Reading…';
+    try {
+      const r = await api('/api/add-link', {url: input.value.trim()});
+      input.value = '';
+      toast(`Added “${r.title}” at ${r.company || 'the company'}.` + (r.scored ? '' : ' Your goblin is scoring it now.'));
+      refresh(true);
+      if (!r.scored) setTimeout(() => refresh(true), 8000);
+    } catch (err) { toast(err.message); }
+    finally { button.disabled = false; button.textContent = 'Add job'; }
+  };
+})();

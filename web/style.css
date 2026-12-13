@@ -46,3 +46,5 @@ dialog.wizard{width:min(640px,94vw)}.wizard .field{margin:14px 0}.wizard input:n
 .mode-pills button{padding:5px 11px;border-radius:30px;font-size:.72rem;font-weight:600;background:#fff;color:var(--muted);border:1px solid var(--line)}
 .mode-pills button.on{background:#e4eeeb;color:var(--teal);border-color:#b8d0c9}.mode-pills button.on::before{content:'✓ '}
 .mode-checks{display:flex;gap:18px}.mode-checks label{display:flex;gap:6px;align-items:center}.tag.mode{background:#eef2f6;color:#3d5570}
+.add-link{display:flex;gap:8px;margin:0 0 12px}.add-link input{flex:1;min-width:0;padding:9px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:.82rem}
+.add-link button{padding:9px 14px;border-radius:10px;font-weight:600;font-size:.8rem}

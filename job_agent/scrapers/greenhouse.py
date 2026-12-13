@@ -33,12 +33,20 @@ def search_board(token, company, searches, max_results=50):
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', token):
         raise ValueError('Invalid Greenhouse board token')
     url = f'https://boards-api.greenhouse.io/v1/boards/{token}/jobs'
-    response = requests.get(url, params={'content': 'true'}, timeout=(5, 30),
-                            headers={'User-Agent': 'PersonalJobAgent/2.0'})
+    headers = {'User-Agent': 'PersonalJobAgent/2.0'}
+    response = requests.get(url, timeout=(5, 30), headers=headers)   # titles only: small and fast
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict) or not isinstance(payload.get('jobs'), list):
         raise ValueError(f'{company}: unexpected public job board response')
+    for item in payload['jobs']:
+        if title_matches(item.get('title') or '', searches) and item.get('id') and 'content' not in item:
+            try:   # full text only for the roles that could match
+                detail = requests.get(f"{url}/{int(item['id'])}", timeout=(5, 30), headers=headers)
+                if detail.ok:
+                    item['content'] = (detail.json() or {}).get('content') or ''
+            except (requests.RequestException, ValueError):
+                pass
     jobs = []
     # First run includes all matching open roles; future runs deduplicate IDs.
     for item in sorted(payload['jobs'], key=lambda j: j.get('updated_at') or '', reverse=True):

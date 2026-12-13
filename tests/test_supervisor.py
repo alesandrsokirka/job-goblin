@@ -54,7 +54,7 @@ class CooldownTests(unittest.TestCase):
         self.assertGreater(supervisor.record_failure(self.conn, 'indeed', 'page layout changed', now), now)
 
     def test_collect_skips_paused_board_and_keeps_others(self):
-        cfg = {'boards': {'linkedin': True, 'indeed': True},
+        cfg = {'catalog_boards': False, 'boards': {'linkedin': True, 'indeed': True},
                'searches': [{'keywords': 'a', 'location': 'US'}, {'keywords': 'b', 'location': 'US'}]}
         with patch.object(agent.linkedin, 'search') as linkedin, \
              patch.object(agent.indeed, 'search', return_value=[]) as indeed:
@@ -418,7 +418,7 @@ class DirectSourceTests(unittest.TestCase):
         self.assertEqual(('https://jobs.ashbyhq.com/acme/x', 'ashby:acme:x'), tuple(row))
         self.assertIsNone(conn.execute("SELECT direct_url FROM jobs WHERE id='linkedin:2'").fetchone()[0])
         self.assertEqual([{'ats': 'ashby', 'token': 'acme', 'name': 'Acme Inc'}], direct.discovered_boards(conn))
-        sources = agent.employer_sources({'boards': {'greenhouse': True}}, direct.discovered_boards(conn))
+        sources = agent.employer_sources({'catalog_boards': False, 'boards': {'greenhouse': True}}, direct.discovered_boards(conn))
         self.assertEqual([('ashby', 'acme', 'Acme Inc')], sources)
 
 
@@ -486,7 +486,7 @@ class AiStoryChoiceTests(unittest.TestCase):
         brain.cover_letter.return_value = ''
         cfg = {'boards': {}, 'searches': [], 'ollama': {'enabled': False}, 'news': {'enabled': False},
                'output': {'dir': tempfile.mkdtemp()}, 'min_score': 55, 'max_cover_letters': 0,
-               'direct_links': False}
+               'direct_links': False, 'catalog_boards': False}
         posting = {'id': 'greenhouse:x:1', 'board': 'greenhouse', 'title': 'Data Engineer', 'company': 'Co',
                    'location': 'Remote - US', 'url': 'https://example.com/1', 'description': 'SQL'}
         with patch.object(agent, 'collect_jobs', return_value=([posting], [{'source': 'x', 'status': 'success'}], [])), \
@@ -816,3 +816,57 @@ class LearnedStandardTests(AppSetupTests):
                              {k: v for k, v in app.load_standard(c).items() if v})
         self.assertIsNone(app.learned_standard('are you authorized to work in the us', 'Maybe'))
         self.assertTrue(app.BUILD)
+
+
+class MoreSourcesTests(AppSetupTests):
+    def test_catalog_boards_are_searched_unless_turned_off(self):
+        from job_agent.catalog import CATALOG
+        with_catalog = agent.employer_sources({'boards': {'greenhouse': True}})
+        self.assertGreaterEqual(len(with_catalog), len(CATALOG) - 1)
+        self.assertEqual([], agent.employer_sources({'catalog_boards': False, 'boards': {'greenhouse': True}}))
+
+    def test_feeds_keep_us_remote_matches_and_respect_limits(self):
+        from unittest import mock
+        from job_agent.scrapers import feeds
+        payload = {'jobs': [
+            {'id': 1, 'title': 'Senior Data Engineer', 'company_name': 'A', 'candidate_required_location': 'USA',
+             'url': 'https://remotive.com/remote-jobs/data/1', 'publication_date': '2026-12-10T00:00:00', 'description': '<p>SQL</p>'},
+            {'id': 2, 'title': 'Data Engineer', 'company_name': 'B', 'candidate_required_location': 'Germany only',
+             'url': 'https://remotive.com/remote-jobs/data/2', 'description': ''},
+            {'id': 3, 'title': 'Chef', 'company_name': 'C', 'candidate_required_location': 'USA', 'url': 'https://remotive.com/x'}]}
+        response = mock.Mock(status_code=200, json=lambda: payload, raise_for_status=lambda: None)
+        with mock.patch.object(feeds, 'STATE', self.root / 'feed-times.json'), \
+             mock.patch.object(feeds.requests, 'get', return_value=response) as get:
+            jobs = feeds.search('remotive', [{'keywords': 'data engineer'}])
+            self.assertEqual(['remotive:1'], [j['id'] for j in jobs])
+            self.assertIn('remote', jobs[0]['location'].lower())
+            self.assertIsNone(feeds.search('remotive', [{'keywords': 'data engineer'}]))   # read again only after 6 h
+            self.assertEqual(1, get.call_count)
+
+    def test_links_are_recognised(self):
+        from unittest import mock
+        from job_agent import addlink
+        with mock.patch.object(addlink, 'from_greenhouse', return_value={'id': 'gh'}) as gh, \
+             mock.patch.object(addlink, 'from_linkedin', return_value={'id': 'li'}) as li:
+            addlink.job_from_link('https://job-boards.greenhouse.io/reddit/jobs/8444915?gh_src=x')
+            gh.assert_called_with('reddit', '8444915')
+            addlink.job_from_link('https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4123456789')
+            li.assert_called_with('4123456789')
+        with self.assertRaises(addlink.LinkError):
+            addlink.job_from_link('https://jobs.lever.co/palantir')            # a list, not a job
+        with self.assertRaises(addlink.LinkError):
+            addlink.job_from_link('ftp://example.com/job')
+
+    def test_pasted_job_is_listed_even_when_filters_would_hide_it(self):
+        from unittest import mock
+        job = {'id': 'web:example-com-job', 'board': 'web', 'title': 'Data Engineer', 'company': 'Example',
+               'location': 'Austin, TX', 'url': 'https://example.com/job', 'posted': 'Added from your link',
+               'description': 'On-site in Austin. SQL and Python.'}
+        with mock.patch.object(app.addlink, 'job_from_link', return_value=job), \
+             mock.patch.object(app.threading, 'Thread') as thread:
+            result = self.state.add_link({'url': job['url']})
+        self.assertFalse(result['scored'])
+        thread.return_value.start.assert_called_once()
+        listed = {j['id']: j for j in self.state.snapshot()['jobs']}
+        self.assertIn(job['id'], listed)                       # on-site and unscored, still shown
+        self.assertIsNone(listed[job['id']]['score'])

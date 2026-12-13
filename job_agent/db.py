@@ -30,6 +30,8 @@ def connect(path=None):
         conn.execute('ALTER TABLE jobs ADD COLUMN scoring_method TEXT')
     if 'story_ids' not in columns:   # stories ranked by the local model, comma separated
         conn.execute('ALTER TABLE jobs ADD COLUMN story_ids TEXT')
+    if 'added_by_user' not in columns:   # pasted by the person: always shown, whatever the score
+        conn.execute('ALTER TABLE jobs ADD COLUMN added_by_user INTEGER DEFAULT 0')
     conn.commit()
     return conn
 

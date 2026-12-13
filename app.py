@@ -6,6 +6,7 @@ import copy
 import hashlib
 import datetime as dt
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -21,7 +22,7 @@ from urllib.parse import quote_plus, urlsplit
 import yaml
 
 import main as pipeline
-from job_agent import __version__, ai_setup, apply_window, db, direct, letters, onboarding, salary, supervisor, window
+from job_agent import __version__, addlink, ai_setup, apply_window, db, direct, letters, onboarding, salary, supervisor, window
 from job_agent.brain import Brain
 from job_agent.notes import ai_story_ids, compose_note
 from job_agent.remote import MODE_NAMES, clean_modes, mode_allowed, work_mode, work_modes
@@ -249,16 +250,18 @@ class AppState:
             modes, home = work_modes(cfg, profile, c, default=None if (profile.get('requirements') or {}).get('work_modes') else ['remote']), str(profile.get('location') or '')
             rows = c.execute('''SELECT j.*, a.status AS app_status,a.note AS app_note,a.style,
                 a.variant,a.applied_at,a.opened_at FROM jobs j LEFT JOIN app_jobs a ON a.job_id=j.id
-                WHERE j.board!='sample' AND j.score>=? ORDER BY j.score DESC,j.first_seen DESC''',
+                WHERE j.board!='sample' AND (j.score>=? OR j.added_by_user=1)
+                ORDER BY j.added_by_user=1 AND j.score IS NULL DESC, j.score DESC, j.first_seen DESC''',
                 (cfg.get('min_score', 55),)).fetchall()
             jobs = []
             for row in rows:
                 j = dict(row)
-                if not mode_allowed(j, modes, home):
+                mine = bool(j.get('added_by_user'))   # pasted by the person: their call, not the filters'
+                if not mine and not mode_allowed(j, modes, home):
                     continue
                 j['work_mode'] = MODE_NAMES[work_mode(j)]
                 j['status'] = j.pop('app_status') or ('applied' if j['applied'] else 'new')
-                if j['status'] == 'new' and (j.get('first_seen') or 0) < time.time() - 45 * 86400:
+                if not mine and j['status'] == 'new' and (j.get('first_seen') or 0) < time.time() - 45 * 86400:
                     continue
                 untouched = j['app_note'] is None
                 j['note'] = j.pop('app_note') if not untouched else (
@@ -283,7 +286,7 @@ class AppState:
             roles = applied_roles(c)
             for j in jobs:
                 j['applied_before'] = applied_before(j, roles) if j['status'] != 'applied' else None
-            jobs = [j for j in jobs if not (j['status'] == 'new' and j['applied_before'])]
+            jobs = [j for j in jobs if not (j['status'] == 'new' and j['applied_before'] and not j.get('added_by_user'))]
             queued = db.pending_count(c)
         summary = {}
         try:
@@ -422,12 +425,45 @@ class AppState:
         files = {'resume': resume_file(profile)}
         if note.strip():
             files['letter'] = str(letters.save(dict(row), note, profile, 'pdf'))
-        source = {'linkedin': 'LinkedIn', 'indeed': 'Indeed'}.get(row['board'], "the company's careers page")
+        source = {'linkedin': 'LinkedIn', 'indeed': 'Indeed', 'remotive': 'Remotive', 'himalayas': 'Himalayas'}.get(row['board'], "the company's careers page")
         self.applier.open(row['id'], target, profile, note, files,
                           job={'title': row['title'], 'company': row['company'], 'found_via': source})
         self.update_job({'id': row['id'], 'opened': True})
         return {'ok': True, 'mode': 'window', 'letter': Path(files['letter']).name if files.get('letter') else None,
                 'resume': bool(files['resume'])}
+
+    def add_link(self, data):
+        """Add a job from a link the person found themselves (LinkedIn, an employer page, anywhere)."""
+        job = addlink.job_from_link(data.get('url'))
+        if not job.get('title') or not safe_url(job.get('url')):
+            raise ValueError('No job posting was found at that link')
+        with contextlib.closing(connection()) as c:
+            db.save_job(c, job)
+            c.execute('UPDATE jobs SET added_by_user=1 WHERE id=?', (job['id'],))
+            c.commit()
+            row = dict(c.execute('SELECT * FROM jobs WHERE id=?', (job['id'],)).fetchone())
+        if row.get('score') is None:
+            threading.Thread(target=self._score_added, args=(row,), daemon=True).start()
+        return {'ok': True, 'id': job['id'], 'title': job['title'], 'company': job['company'],
+                'scored': row.get('score') is not None}
+
+    def _score_added(self, job):
+        try:
+            with contextlib.closing(connection()) as c:
+                cfg = load_config(c)
+            profile = pipeline.load_yaml('profile.yaml')
+            brain = Brain(cfg, {**profile, 'requirements': {**(profile.get('requirements') or {}), 'needs_remote': False}})
+            job['score'], job['score_reason'] = brain.score(job)
+            job.setdefault('scoring_method', 'ollama' if brain.online else 'keyword')
+            if not job.get('description'):
+                job['score_reason'] = 'Scored from title, company and location. ' + job['score_reason']
+            with contextlib.closing(connection()) as c:
+                db.save_score(c, job)
+        except Exception as exc:   # still listed; it just has no score
+            logging.getLogger('app').warning('Scoring a pasted job failed: %s', exc)
+            with contextlib.closing(connection()) as c:
+                c.execute("UPDATE jobs SET score=0, score_reason=? WHERE id=?", (f'Could not score: {exc}'[:300], job['id']))
+                c.commit()
 
     def set_work_modes(self, data):
         """Which arrangements to look for: remote, hybrid, on-site (hybrid/on-site near home)."""
@@ -678,6 +714,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = state.update_job(data)
             elif self.path == '/api/open':
                 result = state.open_job(data)
+            elif self.path == '/api/add-link':
+                result = state.add_link(data)
             elif self.path == '/api/work-modes':
                 result = state.set_work_modes(data)
             elif self.path == '/api/answers':

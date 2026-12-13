@@ -29,7 +29,7 @@ class PipelineTests(unittest.TestCase):
             'ollama': {'enabled': False}, 'news': {'enabled': False},
             'output': {'dir': str(self.root / 'output'), 'open_in_browser': False},
             'min_score': 55, 'max_cover_letters': 0, 'blacklist_keywords': ['commission only'],
-            'max_new_jobs_per_run': 35, 'max_runtime_minutes': 5, 'direct_links': False,
+            'max_new_jobs_per_run': 35, 'max_runtime_minutes': 5, 'direct_links': False, 'catalog_boards': False,
         }
         self.profile = {'target_titles': ['Data Analyst', 'Data Engineer'],
                         'skills': ['Python', 'SQL', 'ETL'], 'requirements': {}}
@@ -171,17 +171,18 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(['HTTP 429'], info['errors'])
         self.assertTrue(Path(info['digest']).is_file())
 
-    def test_description_rate_limit_preserves_jobs_for_retry(self):
+    def test_description_rate_limit_scores_from_title(self):
         jobs = [posting('linkedin:first', description=''), posting('linkedin:second', description='')]
         brain = self.fake_brain()
         with patch.object(agent, 'collect_jobs', return_value=self.source_success(jobs)), \
              patch.object(agent.linkedin, 'fetch_description', side_effect=agent.linkedin.SourceError('HTTP 429', 429)) as fetch, \
              patch.object(agent, 'Brain', return_value=brain):
             info = agent.pipeline(copy.deepcopy(self.cfg), self.profile, self.connection)
-        self.assertEqual(2, db.pending_count(self.connection))
+        self.assertEqual(0, db.pending_count(self.connection))        # not stuck in the queue any more
         self.assertEqual('degraded', info['status'])
-        self.assertEqual(1, fetch.call_count)
-        brain.score.assert_not_called()
+        self.assertEqual(1, fetch.call_count)                         # one block stops further requests
+        methods = {r[0] for r in self.connection.execute("SELECT scoring_method FROM jobs WHERE board='linkedin'")}
+        self.assertEqual({'title_only'}, methods)
 
     def test_confirmed_expired_description_does_not_block_other_jobs(self):
         jobs = [posting('linkedin:first', description=''), posting('linkedin:second', description='')]

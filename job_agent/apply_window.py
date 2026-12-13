@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 log = logging.getLogger('apply')
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_DIR = ROOT / '.apply-profile'
-NOT_HERE = ('linkedin.com', 'indeed.com')   # their own apply flows stay in the normal browser
+NOT_HERE = ('linkedin.com', 'indeed.com', 'remotive.com', 'himalayas.app')   # their own apply flows stay in the normal browser
 # Questions only the person may answer: filled from their own earlier answers or left for them.
 PERSONAL = re.compile(r'authori[sz]|sponsor|visa|citizen|resident|passport|nationality|clearance|criminal|convict|felon|disab|veteran|military|'
                       r'gender|\bsex\b|race|ethnic|hispanic|latin[oax]|pronoun|orientation|transgender|\bage\b|'
