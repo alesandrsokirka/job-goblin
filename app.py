@@ -116,6 +116,32 @@ def code_build():
 
 BUILD = code_build()
 
+def project_stories(profile):
+    """Cover-note stories, with one written from each linked project that has no story yet.
+
+    Stories written by hand (or by setup) stay as they are; stories made here follow their project.
+    """
+    projects = profile.get('projects') or []
+    by_url = {str(x.get('url') or '').rstrip('/'): x for x in projects if x.get('url')}
+    kept = [s for s in profile.get('cover_letter_stories') or []
+            if not s.get('from_project') or str(s.get('url') or '').rstrip('/') in by_url]
+    covered = {str(s.get('url') or '').rstrip('/') for s in kept if not s.get('from_project')}
+    kept = [s for s in kept if not s.get('from_project')]
+    skills = [re.sub(r'\s*\(.*?\)', '', str(k)) for k in profile.get('skills') or []]
+    for url, project in by_url.items():
+        if url in covered:
+            continue
+        facts = ' '.join(project['highlights'])
+        keywords = [k for k in skills if k and k.lower() in facts.lower()]
+        keywords += [w for w in re.findall(r'[a-z][a-z0-9+#-]{3,}', (project['name'] + ' ' + facts).lower())][:12]
+        kept.append({'id': 'p-' + re.sub(r'[^a-z0-9]+', '-', project['name'].lower()).strip('-')[:40],
+                     'from_project': True, 'keywords': list(dict.fromkeys(keywords))[:15],
+                     'body': f"My {project['name']} project: " + ' '.join(
+                         h if h.endswith(('.', '!', '?')) else h + '.' for h in project['highlights']),
+                     'url': project['url']})
+    return kept
+
+
 def applied_roles(c):
     """Roles already applied to: [(company_key, title, applied_at, job_id)]."""
     return [(employer_key(r[1]), r[2], r[3], r[0]) for r in c.execute(
@@ -265,7 +291,7 @@ class AppState:
                     continue
                 untouched = j['app_note'] is None
                 j['note'] = j.pop('app_note') if not untouched else (
-                    compose_note(j, profile, creator=creator, stats=stats) if profile.get('cover_letter_stories') else '')
+                    compose_note(j, profile, creator=creator, stats=stats, flourish=j.get('flourish')) if profile.get('cover_letter_stories') else '')
                 j.pop('app_note', None)
                 # Label only the untouched draft; edited or regenerated notes are the user's.
                 j['story_by_ai'] = untouched and bool(ai_story_ids(j, profile))
@@ -301,7 +327,8 @@ class AppState:
                 'email': profile.get('email', ''), 'pronouns': profile.get('pronouns', 'they'),
                 'remote': modes == ['remote'], 'work_modes': modes,
                 'minimum_salary': profile.get('requirements', {}).get('minimum_salary', ''),
-                'model': cfg.get('ollama', {}).get('model'), 'titles': profile.get('target_titles', [])},
+                'model': cfg.get('ollama', {}).get('model'), 'titles': profile.get('target_titles', []),
+                'projects': [{k: x.get(k) for k in ('name', 'url', 'highlights')} for x in profile.get('projects') or []]},
                 'setup_needed': not onboarding.profile_ready(profile),
                 'version': __version__, 'build': BUILD,
                 'supervisor': panel,
@@ -416,36 +443,121 @@ class AppState:
         if not readiness['ready']:
             return {'ok': False, 'mode': 'blocked', **readiness}
         target = row['direct_url'] if safe_url(row['direct_url']) else row['url']
+        manual = str(data.get('employer_url') or '').strip()
+        if manual:
+            if not safe_url(manual) or not apply_window.handoff_target(manual) or len(manual) > 4096:
+                raise ValueError('Paste the HTTPS address of the employer form, outside LinkedIn or Indeed.')
+            addlink._public(manual)
+            target = manual
         if not safe_url(target):
             raise ValueError('This posting has no valid link')
         note = str(data.get('note') or '')[:20000]
-        if not cfg.get('apply_window', True) or not apply_window.supported(target):
+        bridge = bool(data.get('assist') and apply_window.board_url(target))
+        if not cfg.get('apply_window', True) or not (bridge or apply_window.supported(target)):
+            if manual:
+                raise ValueError('The application window is disabled in settings.')
             self.open_job({'id': row['id'], 'mark': True})
             return {'ok': True, 'mode': 'browser'}
         files = {'resume': resume_file(profile)}
         if note.strip():
             files['letter'] = str(letters.save(dict(row), note, profile, 'pdf'))
-        source = {'linkedin': 'LinkedIn', 'indeed': 'Indeed', 'remotive': 'Remotive', 'himalayas': 'Himalayas'}.get(row['board'], "the company's careers page")
+        source = {'linkedin': 'LinkedIn', 'indeed': 'Indeed', 'remotive': 'Remotive', 'himalayas': 'Himalayas', 'jobicy': 'Jobicy'}.get(row['board'], "the company's careers page")
         self.applier.open(row['id'], target, profile, note, files,
+                          approved_host=urlsplit(target).netloc if manual else None,
                           job={'title': row['title'], 'company': row['company'], 'found_via': source})
         self.update_job({'id': row['id'], 'opened': True})
-        return {'ok': True, 'mode': 'window', 'letter': Path(files['letter']).name if files.get('letter') else None,
+        return {'ok': True, 'mode': 'handoff' if bridge else 'window', 'letter': Path(files['letter']).name if files.get('letter') else None,
                 'resume': bool(files['resume'])}
+
+    def draft_answer(self, data):
+        question = str(data.get('question') or '').strip()
+        if not 3 <= len(question) <= 1200 or apply_window.NEVER.search(question):
+            raise ValueError('Enter one job question, without credentials, signatures or consent requests.')
+        with contextlib.closing(connection()) as c:
+            row = c.execute('SELECT title, company, board FROM jobs WHERE id=?', (data.get('id'),)).fetchone()
+            standard = load_standard(c)
+        if not row:
+            raise ValueError('Unknown job')
+        profile = {**pipeline.load_yaml('profile.yaml'), 'standard_answers': standard}
+        field = {'key': 'q', 'label': question, 'tag': 'textarea', 'type': 'textarea', 'empty': True}
+        fill, remaining = apply_window.plan([field], profile, '', {}, self.remembered_answers())
+        if fill:
+            return {'answer': fill[0][1], 'source': 'Saved answer'}
+        if not remaining or remaining[0].get('personal'):
+            raise ValueError('This needs your own answer. I do not have a saved response for it.')
+        brain = self.form_brain()
+        if not brain:
+            raise ValueError('Local AI is offline. Check AI setup and try again.')
+        facts = self.form_facts({'profile': profile, 'files': {'resume': resume_file(profile)}})
+        answer = apply_window.ai_answers(brain, remaining, facts, dict(row)).get('q')
+        if not answer:
+            raise ValueError('I could not verify an answer from your résumé. Please answer this one yourself.')
+        return {'answer': answer, 'source': 'Local AI draft'}
+
+    def _store_added_job(self, job):
+        with contextlib.closing(connection()) as c:
+            existing = c.execute('SELECT description, score FROM jobs WHERE id=?', (job['id'],)).fetchone()
+            db.save_job(c, job)
+            if existing and len(job.get('description') or '') > len(existing['description'] or ''):
+                c.execute('''UPDATE jobs SET title=?, company=?, location=?, url=COALESCE(NULLIF(?, ''), url),
+                             description=?, added_by_user=1, score=NULL, score_reason=NULL,
+                             scoring_method=NULL, story_ids=NULL WHERE id=?''',
+                          (job.get('title') or '', job.get('company') or '', job.get('location') or '',
+                           job.get('url') or '', job.get('description') or '', job['id']))
+            else:
+                c.execute('UPDATE jobs SET added_by_user=1 WHERE id=?', (job['id'],))
+            c.commit()
+            row = dict(c.execute('SELECT * FROM jobs WHERE id=?', (job['id'],)).fetchone())
+        if row.get('score') is None:
+            threading.Thread(target=self._score_added, args=(row,), daemon=True).start()
+        return {'ok': True, 'id': row['id'], 'title': row['title'], 'company': row['company'],
+                'scored': row.get('score') is not None}
 
     def add_link(self, data):
         """Add a job from a link the person found themselves (LinkedIn, an employer page, anywhere)."""
         job = addlink.job_from_link(data.get('url'))
         if not job.get('title') or not safe_url(job.get('url')):
             raise ValueError('No job posting was found at that link')
-        with contextlib.closing(connection()) as c:
-            db.save_job(c, job)
-            c.execute('UPDATE jobs SET added_by_user=1 WHERE id=?', (job['id'],))
-            c.commit()
-            row = dict(c.execute('SELECT * FROM jobs WHERE id=?', (job['id'],)).fetchone())
-        if row.get('score') is None:
-            threading.Thread(target=self._score_added, args=(row,), daemon=True).start()
-        return {'ok': True, 'id': job['id'], 'title': job['title'], 'company': job['company'],
-                'scored': row.get('score') is not None}
+        return self._store_added_job(job)
+
+    def add_job(self, data):
+        """Add job(s) from links or pasted posting text, then analyze with local AI."""
+        text = str(data.get('text') or '').strip()
+        raw = data.get('urls')
+        if isinstance(raw, list):
+            urls = [str(u).strip() for u in raw if str(u).strip()]
+        else:
+            raw_text = str(raw if raw is not None else (data.get('url') or '')).strip()
+            urls = [u.strip() for u in re.split(r'\s+', raw_text) if u.strip()]
+        urls = list(dict.fromkeys(urls))[:15]
+        if text:
+            url = urls[0] if urls else ''
+            title = str(data.get('title') or '').strip()
+            company = str(data.get('company') or '').strip()
+            location = str(data.get('location') or '').strip()
+            brain = None
+            if not (title and company and location):
+                with contextlib.closing(connection()) as c:
+                    cfg = load_config(c)
+                if cfg.get('ollama', {}).get('enabled', True):
+                    candidate = Brain(cfg, pipeline.load_yaml('profile.yaml'))
+                    brain = candidate if candidate.online else None
+            job = addlink.job_from_text(text, url=url, title=title, company=company, location=location, brain=brain)
+            if not job.get('title'):
+                raise ValueError('No job posting was found in that text')
+            return {'ok': True, 'added': [self._store_added_job(job)], 'failed': []}
+        if not urls:
+            raise ValueError('Paste at least one job link or the job posting text')
+        added, failed = [], []
+        for u in urls:
+            try:
+                job = addlink.job_from_link(u)
+                if not job.get('title') or not safe_url(job.get('url')):
+                    raise ValueError('No job posting was found at that link')
+                added.append(self._store_added_job(job))
+            except Exception as exc:
+                failed.append({'url': u, 'error': str(exc), 'needs_text': True})
+        return {'ok': bool(added), 'added': added, 'failed': failed}
 
     def _score_added(self, job):
         try:
@@ -457,13 +569,46 @@ class AppState:
             job.setdefault('scoring_method', 'ollama' if brain.online else 'keyword')
             if not job.get('description'):
                 job['score_reason'] = 'Scored from title, company and location. ' + job['score_reason']
+            ids = brain.choose_stories(job) if brain.online else []
             with contextlib.closing(connection()) as c:
                 db.save_score(c, job)
+                if ids:
+                    db.save_story_ids(c, job['id'], ids)
         except Exception as exc:   # still listed; it just has no score
             logging.getLogger('app').warning('Scoring a pasted job failed: %s', exc)
             with contextlib.closing(connection()) as c:
                 c.execute("UPDATE jobs SET score=0, score_reason=? WHERE id=?", (f'Could not score: {exc}'[:300], job['id']))
                 c.commit()
+
+    def save_projects(self, data):
+        """Replace the project collection; each linked project also becomes a cover-note story."""
+        items = data.get('projects')
+        if not isinstance(items, list) or len(items) > 20:
+            raise ValueError('Send up to 20 projects')
+        projects = []
+        for item in items:
+            name = str((item or {}).get('name') or '').strip()
+            url = str(item.get('url') or '').strip()
+            highlights = [str(h).strip() for h in item.get('highlights') or [] if str(h).strip()][:4]
+            if not name and not highlights:
+                continue
+            if not name or len(name) > 80:
+                raise ValueError('Each project needs a name (up to 80 characters)')
+            if url and not (url.startswith('https://') and safe_url(url)):
+                raise ValueError(f'{name}: the link must start with https://')
+            if not highlights or any(len(h) > 400 for h in highlights):
+                raise ValueError(f'{name}: add 1-4 facts, each up to 400 characters')
+            projects.append({'name': name, **({'url': url} if url else {}), 'highlights': highlights})
+        path = ROOT / 'profile.yaml'
+        profile = pipeline.load_yaml('profile.yaml')
+        profile['projects'] = projects
+        profile['cover_letter_stories'] = project_stories(profile)
+        header = '# Created by the Launchpad setup wizard. Edit freely; stories must stay true.\n'
+        backup_and_write(path, header + yaml.safe_dump(profile, sort_keys=False, allow_unicode=True, width=100))
+        with contextlib.closing(connection()) as c:   # notes pick their projects again
+            c.execute('UPDATE jobs SET story_ids=NULL, flourish=NULL')
+            c.commit()
+        return {'ok': True, 'projects': projects}
 
     def set_work_modes(self, data):
         """Which arrangements to look for: remote, hybrid, on-site (hybrid/on-site near home)."""
@@ -603,7 +748,8 @@ class AppState:
                 variant = old['variant'] + 1 if data.get('another') else 0
                 note = compose_note(job, pipeline.load_yaml('profile.yaml'), style, variant,
                                     stats=db.agent_stats(c, load_config(c).get('min_score', 55)),
-                                    creator=(load_config(c).get('agent') or {}).get('creator'))
+                                    creator=(load_config(c).get('agent') or {}).get('creator'),
+                                    flourish=job.get('flourish'))
                 c.execute('UPDATE app_jobs SET note=?,style=?,variant=?,updated_at=? WHERE job_id=?',
                           (note, style, variant, time.time(), job['id']))
             if 'note' in data:
@@ -714,14 +860,26 @@ class Handler(BaseHTTPRequestHandler):
                 result = state.update_job(data)
             elif self.path == '/api/open':
                 result = state.open_job(data)
+            elif self.path == '/api/projects':
+                result = state.save_projects(data)
             elif self.path == '/api/add-link':
                 result = state.add_link(data)
+            elif self.path == '/api/add-job':
+                result = state.add_job(data)
             elif self.path == '/api/work-modes':
                 result = state.set_work_modes(data)
             elif self.path == '/api/answers':
                 result = state.answers_action(data)
             elif self.path == '/api/apply':
                 result = state.apply(data)
+            elif self.path == '/api/continue-form':
+                state.applier.approve(data.get('id'), data.get('ticket'))
+                result = {'ok': True}
+            elif self.path == '/api/refill':
+                state.applier.refill(data.get('id'))
+                result = {'ok': True}
+            elif self.path == '/api/draft-answer':
+                result = state.draft_answer(data)
             elif self.path == '/api/letter':
                 result = state.save_letter(data)
             elif self.path == '/api/supervisor':

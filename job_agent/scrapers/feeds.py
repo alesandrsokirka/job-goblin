@@ -17,7 +17,7 @@ from job_agent.scrapers.greenhouse import title_matches
 
 HEADERS = {'User-Agent': 'PersonalJobAgent/2.2'}
 STATE = Path(__file__).resolve().parents[2] / 'output' / 'feed-times.json'
-EVERY = {'remotive': 6 * 3600, 'himalayas': 2 * 3600}
+EVERY = {'remotive': 6 * 3600, 'himalayas': 2 * 3600, 'jobicy': 4 * 3600}
 US_OK = re.compile(r'\b(usa?|united states|u\.s\.|americas|north america|worldwide|anywhere|global)\b', re.I)
 
 
@@ -93,7 +93,30 @@ def himalayas(searches):
     return jobs
 
 
-SOURCES = {'remotive': remotive, 'himalayas': himalayas}
+def jobicy(searches):
+    response = requests.get('https://jobicy.com/api/v2/remote-jobs', params={'count': 50, 'geo': 'usa'},
+                            headers=HEADERS, timeout=(5, 30))
+    response.raise_for_status()
+    jobs = []
+    for item in response.json().get('jobs') or []:
+        title, link = item.get('jobTitle') or '', item.get('url') or ''
+        geo = item.get('jobGeo') or ''
+        if not item.get('id') or not link.startswith('https://') or not title_matches(title, searches) or not _us_location([geo]):
+            continue
+        pay = ''
+        smin, smax = item.get('salaryMin'), item.get('salaryMax')
+        if isinstance(smin, (int, float)) and isinstance(smax, (int, float)) and smin > 0 and smax >= smin and \
+                str(item.get('salaryCurrency') or 'USD').upper() == 'USD':
+            pay = f"\nPay: ${int(smin):,} - ${int(smax):,} per year"
+        body = _text(item.get('jobDescription') or item.get('jobExcerpt'))
+        jobs.append({'id': f"jobicy:{item['id']}", 'board': 'jobicy', 'title': title,
+                     'company': item.get('companyName') or '', 'location': f'Remote - {geo or "USA"}',
+                     'url': link, 'posted': f"Published {str(item.get('pubDate') or '')[:10]} (via Jobicy)",
+                     'description': body + pay + '\nThis is a fully remote position.'})
+    return jobs
+
+
+SOURCES = {'remotive': remotive, 'himalayas': himalayas, 'jobicy': jobicy}
 
 
 def search(name, searches, force=False):

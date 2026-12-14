@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import yaml
 import time
+import json
 import unittest
 import zipfile
 from unittest.mock import MagicMock, patch
@@ -870,3 +871,137 @@ class MoreSourcesTests(AppSetupTests):
         listed = {j['id']: j for j in self.state.snapshot()['jobs']}
         self.assertIn(job['id'], listed)                       # on-site and unscored, still shown
         self.assertIsNone(listed[job['id']]['score'])
+
+    def test_job_from_text_extracts_with_ai_and_fallback(self):
+        from unittest import mock
+        from job_agent import addlink
+        brain = mock.Mock(online=True)
+        brain.generate_json.return_value = {'title': 'Analytics Engineer', 'company': 'Acme Data', 'location': 'Remote - US'}
+        text = 'Analytics Engineer\nAcme Data\nBuild SQL and Python models across dbt and Snowflake.'
+        job = addlink.job_from_text(text, url='https://www.linkedin.com/jobs/view/4123456789/', brain=brain)
+        self.assertEqual('linkedin:4123456789', job['id'])
+        self.assertEqual('linkedin', job['board'])
+        self.assertEqual('Analytics Engineer', job['title'])
+        self.assertEqual('Acme Data', job['company'])
+        self.assertEqual('Remote - US', job['location'])
+
+        offline = addlink.job_from_text(
+            'Senior Data Analyst\nCompany: Beacon Health\nLocation: Seattle, WA\nRemote friendly role using SQL and Python.',
+            brain=None,
+        )
+        self.assertTrue(offline['id'].startswith('manual:'))
+        self.assertEqual('Senior Data Analyst', offline['title'])
+        self.assertEqual('Beacon Health', offline['company'])
+        self.assertEqual('Remote - Seattle, WA', offline['location'])
+
+    def test_add_job_text_batch_and_story_selection(self):
+        from unittest import mock
+        with app.contextlib.closing(app.connection()) as c:
+            app.db.save_job(c, {'id': 'linkedin:999888777', 'board': 'linkedin', 'title': 'Data Engineer',
+                                'company': 'Beta Corp', 'location': 'Remote', 'url': 'https://www.linkedin.com/jobs/view/999888777/',
+                                'description': '', 'score': 60, 'scoring_method': 'title_only'})
+        fake_brain = mock.Mock(online=True)
+        fake_brain.generate_json.return_value = {'title': 'Data Engineer', 'company': 'Beta Corp', 'location': 'Remote'}
+        fake_brain.score.return_value = (92, 'Strong Python and SQL fit')
+        fake_brain.choose_stories.return_value = ['s1']
+        with mock.patch.object(app, 'Brain', return_value=fake_brain), \
+             mock.patch.object(app.threading, 'Thread') as thread:
+            res = self.state.add_job({
+                'urls': 'https://www.linkedin.com/jobs/view/999888777/',
+                'text': 'Data Engineer at Beta Corp. Remote US. Build Python, SQL, and ETL pipelines.',
+            })
+        self.assertTrue(res['ok'])
+        self.assertEqual('linkedin:999888777', res['added'][0]['id'])
+        self.assertFalse(res['added'][0]['scored'])
+        thread.return_value.start.assert_called_once()
+        with mock.patch.object(app, 'Brain', return_value=fake_brain):
+            self.state._score_added(thread.call_args.kwargs['args'][0])
+        with app.contextlib.closing(app.connection()) as c:
+            row = c.execute("SELECT score, story_ids FROM jobs WHERE id='linkedin:999888777'").fetchone()
+        self.assertEqual((92, 's1'), (row[0], row[1]))
+
+        with mock.patch.object(app.addlink, 'job_from_link', side_effect=app.addlink.LinkError('LinkedIn rate limit (HTTP 429)')):
+            failed = self.state.add_job({'urls': 'https://www.linkedin.com/jobs/view/12345678/'})
+        self.assertFalse(failed['ok'])
+        self.assertEqual([], failed['added'])
+        self.assertTrue(failed['failed'][0]['needs_text'])
+
+    def test_jobicy_feed_keeps_us_remote_matches_and_respects_limits(self):
+        from unittest import mock
+        from job_agent.scrapers import feeds
+        payload = {'jobs': [
+            {'id': 501, 'jobTitle': 'Senior Data Engineer', 'companyName': 'CloudCo', 'jobGeo': 'USA',
+             'url': 'https://jobicy.com/jobs/501', 'pubDate': '2026-12-10 10:00:00',
+             'jobDescription': '<p>Python and SQL pipelines</p>', 'salaryMin': 130000, 'salaryMax': 160000, 'salaryCurrency': 'USD'},
+            {'id': 502, 'jobTitle': 'Data Engineer', 'companyName': 'EuroCo', 'jobGeo': 'UK',
+             'url': 'https://jobicy.com/jobs/502', 'jobDescription': '<p>SQL</p>'},
+            {'id': 503, 'jobTitle': 'Chef', 'companyName': 'FoodCo', 'jobGeo': 'USA',
+             'url': 'https://jobicy.com/jobs/503', 'jobDescription': ''}]}
+        response = mock.Mock(status_code=200, json=lambda: payload, raise_for_status=lambda: None)
+        with mock.patch.object(feeds, 'STATE', self.root / 'feed-times.json'), \
+             mock.patch.object(feeds.requests, 'get', return_value=response) as get:
+            jobs = feeds.search('jobicy', [{'keywords': 'data engineer'}])
+            self.assertEqual(['jobicy:501'], [j['id'] for j in jobs])
+            self.assertIn('Pay: $130,000 - $160,000 per year', jobs[0]['description'])
+            self.assertIn('remote', jobs[0]['location'].lower())
+            self.assertIsNone(feeds.search('jobicy', [{'keywords': 'data engineer'}]))
+            self.assertEqual(1, get.call_count)
+
+
+class NoteCollectionTests(unittest.TestCase):
+    PROFILE = {'name': 'Alex Example', 'preferred_name': 'Alex', 'skills': ['Python', 'SQL', 'dbt'],
+               'projects': [{'name': 'pipe', 'url': 'https://github.com/x/pipe', 'highlights': ['dbt pipeline with 44 tests.']},
+                            {'name': 'router', 'url': 'https://github.com/x/router', 'highlights': ['Routes scanned documents by confidence.']},
+                            {'name': 'goblin', 'url': 'https://github.com/x/goblin', 'highlights': ['Local AI job agent.']}],
+               'cover_letter_stories': [
+                   {'id': 'pipe', 'keywords': ['dbt', 'pipeline'], 'body': 'My pipe project runs dbt with 44 tests.', 'url': 'https://github.com/x/pipe'},
+                   {'id': 'router', 'keywords': ['document', 'classification'], 'body': 'My router project routes documents.', 'url': 'https://github.com/x/router'}]}
+    JOB = {'id': 'j1', 'title': 'Data Engineer', 'company': 'Acme', 'description': 'Build dbt pipelines in Python and SQL.'}
+
+    def test_note_shows_lead_project_and_the_whole_collection(self):
+        from job_agent.notes import compose_note
+        note = compose_note(self.JOB, self.PROFILE)
+        self.assertIn('Project: https://github.com/x/pipe', note)          # the relevant story leads
+        rest = note.split("collection, most relevant first:")[1]
+        self.assertIn('router', rest); self.assertIn('goblin', rest)       # nothing is left out
+        self.assertNotIn('https://github.com/x/pipe', rest)                 # lead not repeated
+        concise = compose_note(self.JOB, self.PROFILE, style='concise')
+        self.assertIn('- goblin: https://github.com/x/goblin', concise)
+
+    def test_model_lines_are_used_only_for_their_story(self):
+        from job_agent.notes import compose_note
+        extra = {'story': 'pipe', 'bridge': "Alex's pipe project and your dbt work speak the same language.",
+                 'ps': 'P.S. I read job posts for fun. Acme made it worth it.'}
+        note = compose_note(self.JOB, self.PROFILE, flourish=json.dumps(extra))
+        self.assertIn(extra['bridge'], note); self.assertIn(extra['ps'], note)
+        other = compose_note(self.JOB, self.PROFILE, flourish={**extra, 'story': 'router'})
+        self.assertNotIn(extra['bridge'], other)
+
+    def test_fact_check_blocks_invented_details(self):
+        from job_agent.brain import flourish_ok
+        facts, job = 'My pipe project runs dbt with 44 tests. Python SQL', 'Data Engineer at Acme using dbt'
+        self.assertTrue(flourish_ok("Alex's pipe project ran 44 tests, and Acme runs dbt.", facts, job, ['Alex', 'Acme']))
+        self.assertFalse(flourish_ok("Alex's project ran 90 tests.", facts, job, ['Alex']))                # new number
+        self.assertFalse(flourish_ok('It also used Kubernetes and Spark daily.', facts, job, ['Alex']))     # new tools
+        self.assertFalse(flourish_ok('Alex is an expert with 10 years of experience.', facts, job, ['Alex']))
+        self.assertFalse(flourish_ok('P.S. I already applied to every role here.', facts, job, ['Alex']))
+
+
+class ProjectCollectionTests(AppSetupTests):
+    def test_saving_projects_creates_and_removes_their_stories(self):
+        hand = {'id': 'hand', 'body': 'My pipe project runs dbt.', 'url': 'https://github.com/x/pipe', 'keywords': ['dbt']}
+        (self.root / 'profile.yaml').write_text(yaml.safe_dump({'name': 'Jordan', 'skills': ['Python', 'dbt'],
+                                                                'cover_letter_stories': [hand]}), encoding='utf-8')
+        projects = [{'name': 'pipe', 'url': 'https://github.com/x/pipe', 'highlights': ['dbt pipeline']},
+                    {'name': 'Weather Bot', 'url': 'https://github.com/x/weather', 'highlights': ['Python bot that posts forecasts', '']}]
+        self.state.save_projects({'projects': projects})
+        saved = yaml.safe_load((self.root / 'profile.yaml').read_text(encoding='utf-8'))
+        ids = [s['id'] for s in saved['cover_letter_stories']]
+        self.assertEqual(['hand', 'p-weather-bot'], ids)                  # hand-written story kept, new one added
+        self.assertIn('Python', saved['cover_letter_stories'][1]['keywords'])
+        self.assertEqual(['Python bot that posts forecasts'], saved['projects'][1]['highlights'])
+        self.state.save_projects({'projects': projects[:1]})
+        saved = yaml.safe_load((self.root / 'profile.yaml').read_text(encoding='utf-8'))
+        self.assertEqual(['hand'], [s['id'] for s in saved['cover_letter_stories']])   # removed with its project
+        with self.assertRaises(ValueError):
+            self.state.save_projects({'projects': [{'name': 'x', 'url': 'http://insecure', 'highlights': ['a']}]})

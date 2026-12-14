@@ -28,6 +28,7 @@ boards:
   indeed: true
   remotive: true     # remote-job site; read at most 4 times a day, as it asks
   himalayas: true    # remote-job site with a public API
+  jobicy: true       # remote-job site with a public API
 
 greenhouse:
   employers:
@@ -75,6 +76,12 @@ ollama:
   timeout: 120
   score_tokens: 512
   letter_tokens: 800
+
+linkedin:
+  search_delay_seconds: 6
+  description_delay_seconds: 4
+  max_descriptions_per_run: 10
+  max_pages: 2
 
 indeed:
   headless: true

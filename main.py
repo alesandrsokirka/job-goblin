@@ -9,6 +9,7 @@ import logging
 import math
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+import random
 import sys
 import time
 import webbrowser
@@ -128,6 +129,10 @@ def collect_jobs(cfg, paused=None, discovered=()):
             results.append({'source': board.title() + ' (all searches)', 'board': board,
                             'status': 'paused', 'count': 0, 'until': paused[board]})
             disabled.add(board)
+    li_cfg = cfg.get('linkedin') or {}
+    li_search_delay = float(li_cfg.get('search_delay_seconds', 6.0))
+    li_max_pages = int(li_cfg.get('max_pages', 2))
+    linkedin_called = False
     for search in cfg.get('searches', []):
         for board, module in (('linkedin', linkedin), ('indeed', indeed)):
             if not boards.get(board) or board in disabled:
@@ -135,7 +140,12 @@ def collect_jobs(cfg, paused=None, discovered=()):
             kwargs = dict(posted_within_hours=cfg.get('posted_within_hours', 24),
                           max_results=cfg.get('max_results_per_search', 25),
                           remote_only=bool(search.get('remote_only', False)), max_pages=3)
-            if board == 'indeed':
+            if board == 'linkedin':
+                kwargs['max_pages'] = li_max_pages
+                if linkedin_called and li_search_delay > 0:
+                    time.sleep(random.uniform(li_search_delay, li_search_delay * 1.5))
+                linkedin_called = True
+            elif board == 'indeed':
                 kwargs.update(headless=cfg.get('indeed', {}).get('headless', True),
                               domain=cfg.get('indeed', {}).get('domain', 'www.indeed.com'))
             label = f"{board}: {search.get('keywords', '')} @ {search.get('location', '')}"
@@ -189,7 +199,15 @@ def pipeline(cfg, profile, conn, dry_run=False):
     requirements = {**(profile.get('requirements') or {}), 'needs_remote': modes == ['remote']}
     brain = Brain(cfg, {**profile, 'requirements': requirements})
     brain.examples = supervisor.feedback_examples(conn)
-    processed, description_failed = 0, 'linkedin' in paused
+    li_cfg = cfg.get('linkedin') or {}
+    li_desc_delay = float(li_cfg.get('description_delay_seconds', 4.0))
+    li_max_desc = int(li_cfg.get('max_descriptions_per_run', 10))
+    linkedin_unavailable = (
+        'linkedin' in paused
+        or not cfg.get('boards', {}).get('linkedin', True)
+        or any(r.get('board') == 'linkedin' and r.get('status') == 'failed' for r in sources)
+    )
+    processed, description_failed, linkedin_desc_fetches = 0, linkedin_unavailable, 0
     blacklist = [str(s).lower() for s in cfg.get('blacklist_keywords', [])]
     for job in db.pending_jobs(conn, cfg.get('max_new_jobs_per_run', 35)):
         if time.monotonic() >= deadline:
@@ -197,7 +215,11 @@ def pipeline(cfg, profile, conn, dry_run=False):
             break
         title_only = False
         if job['board'] == 'linkedin' and not job.get('description'):
-            if not description_failed:
+            title_blacklisted = any(term in (job.get('title') or '').lower() for term in blacklist)
+            if not description_failed and not title_blacklisted and linkedin_desc_fetches < li_max_desc:
+                if linkedin_desc_fetches > 0 and li_desc_delay > 0:
+                    time.sleep(random.uniform(li_desc_delay, li_desc_delay * 1.5))
+                linkedin_desc_fetches += 1
                 try:
                     job['description'] = linkedin.fetch_description(job)
                 except Exception as exc:
@@ -210,7 +232,7 @@ def pipeline(cfg, profile, conn, dry_run=False):
                     supervisor.record_failure(conn, 'linkedin', str(exc))
                     errors.append(f'LinkedIn descriptions unavailable: {exc}. Jobs are scored from title, company and location for now.')
                     log.warning('%s', errors[-1])
-            # Blocked or rate-limited: judge it from the title, company and location instead of hiding it.
+            # Blocked, rate-limited, capped or disabled: judge from title, company and location instead of hiding it.
             title_only = not job.get('description')
         text = (job.get('title', '') + ' ' + (job.get('description') or '')).lower()
         if not mode_allowed(job, modes, home):
@@ -244,6 +266,19 @@ def pipeline(cfg, profile, conn, dry_run=False):
             ids = brain.choose_stories(job)
             if ids:
                 db.save_story_ids(conn, job['id'], ids)
+    if brain.online and not dry_run:
+        # The local model adds a playful, fact-checked line and P.S. to the note's lead story.
+        from job_agent.notes import lead_story
+        for job in db.jobs_needing_flourish(conn, cfg.get('min_score', 55), cfg.get('max_story_picks', 20)):
+            if time.monotonic() >= deadline or not brain.online:
+                break
+            if not job.get('added_by_user') and not mode_allowed(job, modes, home):
+                continue
+            story = lead_story(job, profile)
+            if story:
+                short = str(profile.get('preferred_name') or str(profile.get('name') or 'the candidate').split()[0])
+                extra = brain.flourish(job, story, short)
+                db.save_flourish(conn, job['id'], extra if isinstance(extra, dict) else {})
     top = db.undelivered_matches(conn, cfg.get('min_score', 55))
     top = [job for job in top if mode_allowed(job, modes, home)]
     if top and brain.online and not dry_run:

@@ -22,11 +22,25 @@ def location_matches(location, searches, description=''):
         r'\b(united states|u\.?s\.?a?|worldwide|global|anywhere|north america|americas|n?amer)\b', value))
 
 
+TITLE_ALIASES = {
+    'data engineer': ('data platform engineer', 'data infrastructure engineer', 'etl developer',
+                      'etl engineer', 'data warehouse engineer', 'data pipeline engineer',
+                      'engineer data platform', 'engineer data infrastructure', 'engineer data pipelines'),
+    'data analyst': ('reporting analyst', 'product analyst', 'analytics analyst', 'analyst data analytics',
+                     'analyst data science and analytics', 'analyst business analytics', 'sql analyst'),
+    'bi analyst': ('bi developer', 'bi engineer', 'power bi developer', 'power bi analyst'),
+    'database operations analyst': ('database analyst', 'sql developer', 'database developer'),
+    'automation engineer': ('process automation developer', 'workflow automation engineer'),
+}
+
+
 def title_matches(title, searches):
     terms = [s.get('keywords', '').lower().strip() for s in searches]
+    terms += [alias for term in terms for alias in TITLE_ALIASES.get(term, ())]
     terms += ['analytics engineer', 'business intelligence']
-    return any(term and term in title.lower() for term in terms) and \
-        not re.search(r'\b(intern|internship)\b', title, re.I)
+    normalized = ' '.join(re.findall(r'\w+', title.lower()))
+    return not re.search(r'\b(intern|internship)\b', normalized) and any(
+        term and (term in title.lower() or (' ' + term) in (' ' + normalized)) for term in terms)
 
 
 def search_board(token, company, searches, max_results=50):

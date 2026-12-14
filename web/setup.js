@@ -302,20 +302,147 @@ window.onAppData = d => {
 })();
 
 
-// ---------------------------------------------------------------- add a job by link
+// ---------------------------------------------------------------- add a job by link or text
 (() => {
   const form = document.getElementById('add-link'), input = document.getElementById('add-link-url');
+  const dlg = document.getElementById('add-job-dialog'), statusBox = document.getElementById('aj-status');
+  const urlsEl = document.getElementById('aj-urls'), textEl = document.getElementById('aj-text');
+  const titleEl = document.getElementById('aj-title'), companyEl = document.getElementById('aj-company'), locationEl = document.getElementById('aj-location');
+  const submitBtn = document.getElementById('aj-submit');
+  let pollTimer = null;
+
+  function watchScoring(ids) {
+    clearInterval(pollTimer);
+    if (!ids || !ids.length) return;
+    let tries = 0;
+    pollTimer = setInterval(async () => {
+      tries += 1;
+      await refresh(true);
+      const pending = ids.some(id => {
+        const j = data && data.jobs && data.jobs.find(x => x.id === id);
+        return !j || j.score == null;
+      });
+      if (!pending || tries >= 12) clearInterval(pollTimer);
+    }, 2500);
+  }
+
+  function showStatus(msg, isError = false) {
+    statusBox.textContent = msg || '';
+    statusBox.hidden = !msg;
+    statusBox.classList.toggle('err', !!isError);
+  }
+
+  function openAddJob({url = '', notice = '', isError = false, focusText = false} = {}) {
+    if (url) urlsEl.value = url;
+    showStatus(notice, isError);
+    if (!dlg.open) dlg.showModal();
+    (focusText ? textEl : urlsEl).focus();
+  }
+
+  document.getElementById('add-job-open').onclick = () => openAddJob({url: input.value.trim()});
+  document.getElementById('add-job-paste').onclick = () => openAddJob({url: input.value.trim(), focusText: true});
+  document.getElementById('aj-close').onclick = () => dlg.close();
+  document.getElementById('aj-cancel').onclick = () => dlg.close();
+
   form.onsubmit = async e => {
     e.preventDefault();
-    const button = form.querySelector('button');
+    const button = form.querySelector('button[type="submit"]');
     button.disabled = true; button.textContent = 'Reading…';
     try {
-      const r = await api('/api/add-link', {url: input.value.trim()});
-      input.value = '';
-      toast(`Added “${r.title}” at ${r.company || 'the company'}.` + (r.scored ? '' : ' Your goblin is scoring it now.'));
-      refresh(true);
-      if (!r.scored) setTimeout(() => refresh(true), 8000);
+      const r = await api('/api/add-job', {url: input.value.trim()});
+      if (r.added && r.added.length) {
+        const item = r.added[0];
+        input.value = '';
+        toast(`Added “${item.title}” at ${item.company || 'the company'}.` + (item.scored ? '' : ' AI is analyzing fit now.'));
+        if (window.focusJob) await window.focusJob(item.id); else await refresh(true);
+        if (!item.scored) watchScoring([item.id]);
+      } else if (r.failed && r.failed.length) {
+        const fail = r.failed[0];
+        openAddJob({
+          url: fail.url || input.value.trim(),
+          notice: `${fail.error} Paste the job posting text below and your local AI will analyze and add it.`,
+          isError: true,
+          focusText: true,
+        });
+      }
     } catch (err) { toast(err.message); }
     finally { button.disabled = false; button.textContent = 'Add job'; }
+  };
+
+  submitBtn.onclick = async () => {
+    submitBtn.disabled = true; submitBtn.textContent = 'Analyzing with AI…';
+    showStatus('');
+    try {
+      const r = await api('/api/add-job', {
+        urls: urlsEl.value,
+        text: textEl.value,
+        title: titleEl.value,
+        company: companyEl.value,
+        location: locationEl.value,
+      });
+      if (r.added && r.added.length) {
+        if (window.focusJob) await window.focusJob(r.added[0].id); else await refresh(true);
+        const unscored = r.added.filter(x => !x.scored).map(x => x.id);
+        watchScoring(unscored);
+      }
+      if (!(r.failed && r.failed.length)) {
+        const count = (r.added || []).length;
+        urlsEl.value = ''; textEl.value = ''; titleEl.value = ''; companyEl.value = ''; locationEl.value = '';
+        input.value = '';
+        showStatus('');
+        dlg.close();
+        toast(count === 1
+          ? `Added “${r.added[0].title}” — AI is scoring fit and preparing your note.`
+          : `Added ${count} jobs — AI is scoring them now.`);
+      } else {
+        urlsEl.value = r.failed.map(f => f.url).join('\n');
+        textEl.value = '';
+        const msg = r.failed.map(f => `${f.url}: ${f.error}`).join(' | ') + ' Paste the job text below for any blocked link.';
+        showStatus(msg, true);
+        if (r.added && r.added.length) toast(`Added ${r.added.length} job(s); ${r.failed.length} need pasted text.`);
+      }
+    } catch (err) {
+      showStatus(err.message, true);
+      toast(err.message);
+    } finally {
+      submitBtn.disabled = false; submitBtn.textContent = 'Analyze with AI & add';
+    }
+  };
+})();
+
+
+// ---------------------------------------------------------------- project collection
+(() => {
+  const dialog = document.getElementById('projects'), list = document.getElementById('projects-list');
+  let items = [];
+  const draw = () => {
+    list.innerHTML = items.map((x, i) => `<fieldset class="project-row" data-i="${i}">
+      <div class="project-head"><input data-k="name" placeholder="Project name" maxlength="80" value="${esc(x.name || '')}" aria-label="Project name">
+      <button type="button" class="text-button" data-remove="${i}" aria-label="Remove project">Remove</button></div>
+      <input data-k="url" type="url" placeholder="https://github.com/… (link employers can open)" value="${esc(x.url || '')}" aria-label="Project link">
+      <textarea data-k="highlights" rows="3" placeholder="What it does and what you achieved, one fact per line (numbers only if true)" aria-label="Project facts">${esc((x.highlights || []).join('\n'))}</textarea>
+    </fieldset>`).join('') || '<p class="muted">No projects yet. Add one below.</p>';
+    list.querySelectorAll('[data-remove]').forEach(b => b.onclick = () => { read(); items.splice(Number(b.dataset.remove), 1); draw(); });
+  };
+  const read = () => list.querySelectorAll('.project-row').forEach(row => {
+    const x = items[row.dataset.i];
+    x.name = row.querySelector('[data-k=name]').value.trim();
+    x.url = row.querySelector('[data-k=url]').value.trim();
+    x.highlights = row.querySelector('[data-k=highlights]').value.split('\n').map(s => s.trim()).filter(Boolean);
+  });
+  document.getElementById('projects-open').onclick = () => {
+    items = JSON.parse(JSON.stringify((data && data.profile.projects) || []));
+    draw(); dialog.showModal();
+  };
+  document.getElementById('project-add').onclick = () => { read(); items.push({name: '', url: '', highlights: []}); draw(); };
+  document.getElementById('projects-form').onsubmit = async e => {
+    if (e.submitter && e.submitter.value === 'cancel') return;
+    e.preventDefault(); read();
+    try {
+      const r = await api('/api/projects', {projects: items});
+      dialog.close();
+      toast(`Saved ${r.projects.length} project(s). Notes will feature them; the AI re-picks the best one per job on the next search.`);
+      refresh(true);
+    } catch (err) { toast(err.message); }
   };
 })();

@@ -16,3 +16,6 @@ __pycache__/
 *.pyc
 dist/
 _backup_before_supervisor/
+
+# Generated from your private jobs.db (scores, fit reasons): never in the public repo
+space_static/data.json

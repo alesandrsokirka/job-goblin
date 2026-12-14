@@ -11,8 +11,12 @@ It opens a local application at http://127.0.0.1:8765. No account or cloud hosti
 - Saved, In progress, Applied and Dismissed queues, stored in SQLite.
 - Editable introductions with witty/technical, technical, and concise styles.
 - Verified resume stories; no generated achievements or invented metrics.
-- Apply copies the note and opens the employer posting/application page.
-- After submitting on the employer site, click **I submitted this application** and confirm.
+- **Apply** opens the employer form when a direct link is available. Review all fields and attachments before pressing Submit.
+- **Apply with help** opens LinkedIn or Indeed in a separate window. Sign in there if needed and click Apply yourself. Once the employer site opens, return to **In progress** in Job Goblin, verify the domain, then click **Fill on …**. **Fill this step** checks for empty fields again on a later step.
+- **Open in my browser** uses your normal browser session. Copy the employer form URL back into **Paste employer link** if the separate window cannot reach the site. Forms that depend on a signed-in session may require a second sign-in.
+- For Easy Apply, select **Ask AI about a question**, paste one question and review the answer before copying. The assistant does not fill LinkedIn or Indeed pages.
+- Links above the inbox open remote US searches for the selected role in your browser. Use **Paste text** to analyze a listing if the site limits automated access.
+- If a submission is not detected, click **I submitted this application** and confirm after submitting.
 - Opening a posting never marks an application as submitted.
 - Your original resume PDF is accessible from the sidebar.
 - Search runs on opening, then every hour while the app is open. Choose 30 minutes,

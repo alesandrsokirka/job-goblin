@@ -20,6 +20,7 @@ from pathlib import Path
 import logging
 import queue
 import re
+import secrets
 import threading
 import time
 from urllib.parse import urlsplit
@@ -27,7 +28,9 @@ from urllib.parse import urlsplit
 log = logging.getLogger('apply')
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_DIR = ROOT / '.apply-profile'
-NOT_HERE = ('linkedin.com', 'indeed.com', 'remotive.com', 'himalayas.app')   # their own apply flows stay in the normal browser
+BOARDS = ('linkedin.com', 'indeed.com')
+NOT_HERE = BOARDS + ('remotive.com', 'himalayas.app', 'accounts.google.com', 'login.microsoftonline.com',
+                     'appleid.apple.com', 'auth0.com', 'okta.com', 'lnkd.in')
 # Questions only the person may answer: filled from their own earlier answers or left for them.
 PERSONAL = re.compile(r'authori[sz]|sponsor|visa|citizen|resident|passport|nationality|clearance|criminal|convict|felon|disab|veteran|military|'
                       r'gender|\bsex\b|race|ethnic|hispanic|latin[oax]|pronoun|orientation|transgender|\bage\b|'
@@ -201,9 +204,31 @@ def form_url(url):
     return url
 
 
+def _https_host(url):
+    parts = urlsplit(url or '')
+    if parts.scheme != 'https' or parts.username is not None or parts.password is not None:
+        return ''
+    return (parts.hostname or '').lower().rstrip('.')
+
+
+def board_url(url):
+    host = _https_host(url)
+    return any(host == d or host.endswith('.' + d) for d in BOARDS)
+
+
 def supported(url):
-    host = urlsplit(url or '').netloc.lower()
-    return urlsplit(url or '').scheme == 'https' and not any(host == d or host.endswith('.' + d) for d in NOT_HERE)
+    host = _https_host(url)
+    return bool(host) and not any(host == d or host.endswith('.' + d) for d in NOT_HERE)
+
+
+def handoff_target(url):
+    if not supported(url):
+        return False
+    host = _https_host(url)
+    return ('.' in host and not host.endswith(('.local', '.localhost', '.internal'))
+            and not re.fullmatch(r'[0-9.]+', host)
+            and not re.search(r'(^|[./_-])(login|signin|sign-in|oauth2?|sso|auth)([./_-]|$)',
+                              host + urlsplit(url).path, re.I))
 
 
 def question_key(label):
@@ -496,14 +521,70 @@ class ApplyWindow:
         self.headless = False   # tests only
         self.profile_dir = PROFILE_DIR
 
-    def open(self, job_id, url, profile, note, files, job=None):
+    def open(self, job_id, url, profile, note, files, job=None, approved_host=None):
         with self.lock:
             self.status[job_id] = {'state': 'opening', 'at': time.time()}
             if not self.thread or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._run, daemon=True)
                 self.thread.start()
         self.commands.put(('open', {'job_id': job_id, 'url': form_url(url), 'profile': profile, 'job': job or {},
+                                     'bridge': board_url(url) or bool(approved_host), 'approved': approved_host,
                                      'note': note, 'files': {k: v for k, v in files.items() if v}}))
+
+    def refill(self, job_id):
+        with self.lock:
+            current = self.status.get(job_id, {})
+            if current.get('state') != 'open':
+                raise ValueError('Open the employer form before filling another step.')
+        self.commands.put(('refill', job_id))
+
+    def approve(self, job_id, ticket):
+        with self.lock:
+            current = self.status.get(job_id, {})
+            if not ticket or current.get('ticket') != ticket or current.get('state') != 'confirm':
+                raise ValueError('This form has changed. Check the current employer page.')
+            current.update(state='connecting', at=time.time())
+        self.commands.put(('approve', (job_id, ticket)))
+
+    def _follow(self, page, item, tracked):
+        # A person navigates the board. Only hand off a child tab from this application.
+        if tracked.get(page) is not item:
+            return
+        def popup(child):
+            if tracked.get(page) is item and item.get('bridge'):
+                tracked.pop(page)
+                tracked[child] = item
+                item.pop('candidate', None)
+                item.update(filled_url=None, tries=0, labels={}, seen={})
+                self._follow(child, item, tracked)
+        page.on('popup', popup)
+
+    def _offer(self, page, item):
+        url = page.url
+        if item.get('candidate') == url:
+            return
+        item.update(candidate=url, ticket=None)
+        if not handoff_target(url):
+            self._set(item['job_id'], state='board', ticket=None, host=None)
+            return
+        item['ticket'] = secrets.token_urlsafe(18)
+        self._set(item['job_id'], state='confirm', host=urlsplit(url).netloc,
+                  ticket=item['ticket'])
+
+    def _approve_page(self, tracked, job_id, ticket):
+        for page, item in list(tracked.items()):
+            if item['job_id'] != job_id or item.get('ticket') != ticket:
+                continue
+            if page.is_closed() or page.url != item.get('candidate') or not handoff_target(page.url):
+                item.pop('candidate', None)
+                return
+            item.update(approved=urlsplit(page.url).netloc, start=page.url, ticket=None,
+                        filled_url=None, tries=0, labels={}, seen={}, posted_at=None, submit_at=None)
+            self._set(job_id, state='open', ticket=None)
+            page.bring_to_front()
+            if not self.headless:
+                bring_to_front(page.title())
+            return
 
     def close(self):
         if self.thread and self.thread.is_alive():
@@ -534,36 +615,55 @@ class ApplyWindow:
                     command, item = None, None
                 if command == 'stop':
                     break
+                if context is not None and context.pages:
+                    try:
+                        context.pages[0].wait_for_timeout(30)  # dispatch navigation and popup events
+                    except Exception:
+                        pass
                 if context is not None and not context.pages:
                     # The person closed the whole window.
-                    for item in tracked.values():
-                        self.save_answers(self._answers(item))
-                        if self.status.get(item['job_id'], {}).get('state') in ('open', 'filling'):
-                            self._set(item['job_id'], state='closed')
+                    for old in tracked.values():
+                        self.save_answers(self._answers(old))
+                        if self.status.get(old['job_id'], {}).get('state') != 'submitted':
+                            self._set(old['job_id'], state='closed')
                     try:
                         context.close()
                     except Exception:
                         pass
                     context, tracked = None, {}
+                if command == 'approve':
+                    self._approve_page(tracked, *item)
+                if command == 'refill':
+                    for tab, prior in list(tracked.items()):
+                        if prior['job_id'] == item and not tab.is_closed() and supported(tab.url):
+                            prior.update(filled_url=None, tries=0, labels={}, seen={}, refill=True)
+                            tab.bring_to_front()
                 if command == 'open':
                     try:
+                        for prior, old in list(tracked.items()):
+                            if old['job_id'] == item['job_id']:
+                                tracked.pop(prior)
                         if context is None:
                             self.profile_dir.mkdir(exist_ok=True)
                             context = playwright.chromium.launch_persistent_context(
                                 str(self.profile_dir), headless=self.headless, no_viewport=True,
                                 args=['--window-size=1250,920', '--window-position=60,40'])
                             context.set_default_timeout(15000)
-                            context.add_init_script(SUBMIT_HOOK)
-                        blank = [p for p in context.pages if p.url in ('about:blank', '')]
+                        blank = [p for p in context.pages if p not in tracked and p.url in ('about:blank', '')]
                         page = blank[0] if blank else context.new_page()
+                        if not item['bridge']:
+                            page.add_init_script(SUBMIT_HOOK)
                         page.goto(item['url'], wait_until='domcontentloaded', timeout=45000)
                         page.bring_to_front()
-                        if not self.headless:
+                        if not self.headless and not item['bridge']:
                             bring_to_front(page.title())
                         item.update(start=page.url, filled_url=None, tries=0, labels={}, seen={})
                         tracked[page] = item
-                        page.on('response', lambda r, item=item: self._response(item, r))
-                        self._set(item['job_id'], state='open')
+                        if item['bridge']:
+                            self._follow(page, item, tracked)
+                        else:
+                            page.on('response', lambda r, item=item: self._response(item, r))
+                        self._set(item['job_id'], state='board' if item['bridge'] and not item.get('approved') else 'open')
                     except Exception as exc:
                         log.warning('Application window could not open %s: %s', item['url'], exc)
                         self._set(item['job_id'], state='error', error=str(exc)[:200])
@@ -577,7 +677,7 @@ class ApplyWindow:
                             self.on_submitted(item['job_id'], self._answers(item))
                             continue
                         self.save_answers(self._answers(item))   # remembered even without submitting
-                        if self.status.get(item['job_id'], {}).get('state') in ('open', 'filling'):
+                        if self.status.get(item['job_id'], {}).get('state') != 'submitted':
                             self._set(item['job_id'], state='closed')
                         continue
                     try:
@@ -608,10 +708,21 @@ class ApplyWindow:
             pass
 
     def _watch(self, page, item, tracked):
+        if item.get('bridge'):
+            if (not item.get('approved') or urlsplit(page.url).netloc != item['approved']
+                    or not handoff_target(page.url)):
+                item.pop('approved', None)
+                self._offer(page, item)
+                return
+        if not supported(page.url):
+            return
         state = page.evaluate(PROBE)
+        if item.get('bridge') and (not handoff_target(state['url']) or
+                                   urlsplit(state['url']).netloc != item['approved']):
+            return
         item['submit_at'], item['errors'] = state.get('submitAt'), state.get('errors')
         if submitted(item['start'], state['url'], state['text'], state['form']) or \
-                sent_by_button(state, item.get('posted_at'), time.time()):
+                (not item.get('bridge') and sent_by_button(state, item.get('posted_at'), time.time())):
             tracked.pop(page)
             answers = self._answers(item)
             self._set(item['job_id'], state='submitted')
@@ -625,10 +736,12 @@ class ApplyWindow:
             if item['seen'] != before:
                 self.save_answers(self._answers(item))
         # Fill once per page address, after the form has rendered (a few tries for slow pages).
-        if state['form'] and item['filled_url'] != state['url'] and item['tries'] < 6:
+        retry = item.pop('refill', False)
+        if (state['form'] or retry) and item['filled_url'] != state['url'] and item['tries'] < 6:
             item['tries'] += 1
             page.wait_for_timeout(800)
-            self._fill(page, item, state['url'])
+            if page.url == state['url'] and tracked.get(page) is item:
+                self._fill(page, item, state['url'])
 
     @staticmethod
     def _answers(item):
@@ -653,6 +766,8 @@ class ApplyWindow:
         fill += [(key, value, by_key[key], 'ai') for key, value in ai.items()]
         marks, counts = [], {'rule': 0, 'memory': 0, 'ai': 0}
         for key, value, field, source in fill:
+            if page.url != url:
+                return
             if self._put(page, key, value, field):
                 marks.append([key, BLUE if source == 'ai' else GREEN])
                 counts[source] += 1
@@ -668,6 +783,7 @@ class ApplyWindow:
         item['labels'].update({f['key']: f['label'] for f in open_fields})
         item['labels'].update({key: field['label'] for key, _, field, source in fill if source != 'rule' and field.get('label')})
         if not fields:
+            self._set(item['job_id'], state='open', filled=0, ai=0, missing=0)
             return
         item['filled_url'] = url
         parts = [f"Job Goblin filled {counts['rule'] + counts['memory']} field(s) from your profile"]
@@ -699,13 +815,19 @@ class ApplyWindow:
         try:
             if field['type'] == 'radio':
                 name = key[2:]
-                for radio in page.locator(f'[data-ja-radio="{name}"]').all():
+                radios = page.locator(f'[data-ja-radio="{name}"]').all()
+                if any(r.is_checked() for r in radios):
+                    return False
+                for radio in radios:
                     label = radio.evaluate("e => (e.labels && e.labels[0] ? e.labels[0].innerText : e.value).trim()")
                     if label.strip().lower() == value.strip().lower():
                         radio.check()
                         return True
                 return False
             target = page.locator(f'[data-ja="{key}"]')
+            # A person may have answered while the model was preparing its draft.
+            if target.evaluate("el => el.type === 'file' ? !!el.files.length : !!el.value"):
+                return False
             if field['type'] == 'file':
                 target.set_input_files(value)
             elif field['type'] == 'select':
@@ -746,5 +868,5 @@ class ApplyWindow:
     def _fail_all(self, error):
         with self.lock:
             for job_id, value in self.status.items():
-                if value.get('state') in ('opening', 'open', 'filling'):
+                if value.get('state') in ('opening', 'open', 'filling', 'board', 'confirm', 'connecting'):
                     self.status[job_id] = {**value, 'state': 'error', 'error': error, 'at': time.time()}

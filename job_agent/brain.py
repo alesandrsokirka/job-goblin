@@ -75,7 +75,8 @@ class Brain:
             self.failure_reason = f"model check failed ({exc})"
             return False
 
-    def _generate(self, prompt: str, want_json: bool = False, max_tokens: int | None = None) -> str:
+    def _generate(self, prompt: str, want_json: bool = False, max_tokens: int | None = None,
+                  temperature: float = 0.2) -> str:
         payload = {
             "model": self.model,
             "system": (
@@ -87,7 +88,7 @@ class Brain:
             "prompt": prompt,
             "stream": False,
             "think": False,
-            "options": {"temperature": 0.2,
+            "options": {"temperature": temperature,
                         "num_predict": max_tokens or (self.score_tokens if want_json else self.letter_tokens)},
         }
         if want_json:
@@ -257,6 +258,50 @@ class Brain:
             self._disable(exc)
             return []
 
+    def flourish(self, job: dict, story: dict, short: str) -> dict | None:
+        """A playful bridge line and P.S. for this job, written by the model and fact-checked.
+
+        The model may joke about the role and the agent itself, but every name, number and
+        claim it uses must already be in the story, the profile or the posting.
+        """
+        if not self.online or not story.get("body"):
+            return None
+        facts = " ".join(str(story.get(k) or "") for k in ("hook", "body", "insight")) + " " + self._profile_blurb()
+        prompt = (
+            f"You are the cheeky but professional AI agent that writes {short}'s cover notes. You are the agent, "
+            f"not {short}. Write two short, genuinely funny lines for this employer:\n"
+            f"1. bridge: one or two sentences (max 40 words) connecting the project story below to what this "
+            f"job actually involves. Playful, specific to the job, warm.\n"
+            f"2. ps: one P.S. sentence (max 30 words): a light joke about being an AI agent job hunting, tied to "
+            f"this company or role. The agent only reads and shortlists; {short} reviews and sends every "
+            f"application, so never joke that the agent applied, submitted or skipped human review.\n"
+            f"Voice: you are the agent. The project belongs to {short}: write '{short}'s project' or '{short} built', "
+            "never 'my project', 'I built', 'I created', 'we' or 'our'. Talk to the employer as 'you'/'your team'. "
+            "Avoid stock openings like 'Your job involves' and the phrase 'much like'.\n"
+            "Rules: use ONLY facts from STORY, CANDIDATE and the job posting. Do not add numbers, tools, "
+            "employers, titles, years of experience or achievements that are not written there. No flattery "
+            "clichés ('passionate', 'rockstar', 'dream job'). No emojis.\n"
+            'Reply ONLY with JSON: {"bridge": "...", "ps": "P.S. ..."}\n'
+            f"STORY (verified): {json.dumps({k: story.get(k) for k in ('hook', 'body', 'insight')}, ensure_ascii=False)}\n"
+            f"CANDIDATE (verified): {self._profile_blurb()}\n" + self._posting(job))
+        job_text = " ".join(str(job.get(k) or "") for k in ("title", "company", "location", "description"))
+        for _ in range(2):   # creative output gets one retry when it fails the fact check
+            try:
+                data = json.loads(self._generate(prompt, want_json=True, max_tokens=300, temperature=0.8))
+            except (requests.RequestException, ValueError, TypeError) as exc:
+                log.warning("Note flourish failed: %s", exc)
+                return None
+            if not isinstance(data, dict):
+                continue
+            bridge, ps = str(data.get("bridge") or "").strip(), str(data.get("ps") or "").strip()
+            if ps and not ps.lower().startswith("p.s"):
+                ps = "P.S. " + ps
+            names = [short, str(job.get("company") or ""), "AI", "I", "P.S.", "PS"]
+            if flourish_ok(bridge, facts, job_text, names, 320) and flourish_ok(ps, facts, job_text, names, 240) \
+                    and not WRONG_VOICE.search(bridge) and not re.search(r"\b(we|our|ours|us)\b|\bI (built|created|made|designed)\b", ps, re.I):
+                return {"story": story.get("id"), "bridge": bridge, "ps": ps}
+        return None
+
     def cover_letter(self, job: dict) -> str:
         """AI chooses verified story IDs; free-form model claims never enter drafts."""
         if not self.online:
@@ -305,3 +350,40 @@ class Brain:
                               " (" + str(context.get("published", "date unavailable")) + "). " + str(context["url"]))
         paragraphs.append(str(self.disclosure))
         return "\n\n".join(p for p in paragraphs if p)
+
+
+BOASTS = re.compile(r"\b(years? of experience|expert|guarantee|certified|degree|ph\.?d|passionate|rock ?star|ninja|"
+                    r"dream job|world[- ]class|award|promoted|led a team|managed a team|perfect(ly)?|"
+                    r"\d+\s*% (confident|sure|fit|match))\b", re.I)
+# In the bridge the agent talks about the candidate's work, never as its own or the employer's.
+WRONG_VOICE = re.compile(r"\b(my|mine|we|our|ours|us)\b|\bI (built|created|made|designed|developed)\b", re.I)
+
+
+def flourish_ok(text, facts, job_text, names=(), limit=300):
+    """Fact check for the model's playful lines: nothing new may sneak in.
+
+    Numbers and capitalised names must already appear in the verified facts or the posting.
+    """
+    text = str(text or "").strip()
+    if not text or len(text) > limit or re.search(r"https?://|www\.|@", text) or BOASTS.search(text):
+        return False
+    known = (str(facts) + " " + str(job_text)).lower()
+    if re.search(r"already applied|applied (to|for)|i submitted|no human|without (a )?human|pretend(ing)? to be", text, re.I):
+        return False   # contradicts how the agent works: a person reviews and sends everything
+    for plus in re.findall(r"\d+\+", text):
+        if plus not in known:
+            return False
+    for number in re.findall(r"\d[\d,.]*%?", text):
+        if number.rstrip(".,").lower() not in known:
+            return False
+    allowed = {n.lower() for n in names if n}
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    for sentence in sentences:
+        words = re.findall(r"[A-Za-z][\w+#.-]*", sentence)
+        for position, word in enumerate(words):
+            clean = word.strip(".-").lower()
+            if position == 0 or not word[0].isupper() or clean in allowed:
+                continue
+            if clean not in known:
+                return False
+    return True

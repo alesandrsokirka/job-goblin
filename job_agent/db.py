@@ -30,6 +30,8 @@ def connect(path=None):
         conn.execute('ALTER TABLE jobs ADD COLUMN scoring_method TEXT')
     if 'story_ids' not in columns:   # stories ranked by the local model, comma separated
         conn.execute('ALTER TABLE jobs ADD COLUMN story_ids TEXT')
+    if 'flourish' not in columns:   # model-written, fact-checked bridge line and P.S. (JSON)
+        conn.execute('ALTER TABLE jobs ADD COLUMN flourish TEXT')
     if 'added_by_user' not in columns:   # pasted by the person: always shown, whatever the score
         conn.execute('ALTER TABLE jobs ADD COLUMN added_by_user INTEGER DEFAULT 0')
     conn.commit()
@@ -77,6 +79,17 @@ def agent_stats(conn, min_score, days=7):
 def jobs_needing_stories(conn, min_score, limit):
     return [dict(r) for r in conn.execute('''SELECT * FROM jobs WHERE score>=? AND story_ids IS NULL
         AND applied=0 AND board!='sample' ORDER BY score DESC, first_seen DESC LIMIT ?''', (min_score, limit))]
+
+
+def jobs_needing_flourish(conn, min_score, limit):
+    return [dict(r) for r in conn.execute('''SELECT * FROM jobs WHERE (score>=? OR added_by_user=1) AND flourish IS NULL
+        AND applied=0 AND board!='sample' ORDER BY score DESC, first_seen DESC LIMIT ?''', (min_score, limit))]
+
+
+def save_flourish(conn, job_id, value):
+    import json
+    conn.execute('UPDATE jobs SET flourish=? WHERE id=?', (json.dumps(value or {}), job_id))
+    conn.commit()
 
 
 def save_story_ids(conn, job_id, ids):

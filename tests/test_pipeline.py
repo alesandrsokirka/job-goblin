@@ -30,6 +30,7 @@ class PipelineTests(unittest.TestCase):
             'output': {'dir': str(self.root / 'output'), 'open_in_browser': False},
             'min_score': 55, 'max_cover_letters': 0, 'blacklist_keywords': ['commission only'],
             'max_new_jobs_per_run': 35, 'max_runtime_minutes': 5, 'direct_links': False, 'catalog_boards': False,
+            'linkedin': {'search_delay_seconds': 0, 'description_delay_seconds': 0},
         }
         self.profile = {'target_titles': ['Data Analyst', 'Data Engineer'],
                         'skills': ['Python', 'SQL', 'ETL'], 'requirements': {}}
@@ -225,6 +226,64 @@ class PipelineTests(unittest.TestCase):
                 raise RuntimeError('simulated crash')
         with run_lock(path):
             self.assertTrue(path.exists())
+
+    def test_linkedin_searches_pace_between_queries(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg['boards'] = {'linkedin': True, 'indeed': False}
+        cfg['linkedin'] = {'search_delay_seconds': 6, 'max_pages': 2}
+        with patch.object(agent.linkedin, 'search', return_value=[]) as li_search, \
+             patch.object(agent.time, 'sleep') as sleep:
+            agent.collect_jobs(cfg)
+        self.assertEqual(2, li_search.call_count)
+        for call in li_search.call_args_list:
+            self.assertEqual(2, call.kwargs['max_pages'])
+        sleep.assert_called_once()
+        self.assertGreaterEqual(sleep.call_args.args[0], 6)
+        self.assertLessEqual(sleep.call_args.args[0], 9)
+
+    def test_linkedin_descriptions_pace_and_cap_per_run(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg['linkedin'] = {'description_delay_seconds': 4, 'max_descriptions_per_run': 2}
+        jobs = [posting('linkedin:1', description=''), posting('linkedin:2', description=''),
+                posting('linkedin:3', description='')]
+        with patch.object(agent, 'collect_jobs', return_value=self.source_success(jobs)), \
+             patch.object(agent.linkedin, 'fetch_description', return_value='Python SQL ETL') as fetch, \
+             patch.object(agent.time, 'sleep') as sleep, \
+             patch.object(agent, 'Brain', return_value=self.fake_brain()):
+            info = agent.pipeline(cfg, self.profile, self.connection)
+        self.assertEqual([], info['errors'])
+        self.assertEqual(2, fetch.call_count)
+        sleep.assert_called_once()
+        self.assertGreaterEqual(sleep.call_args.args[0], 4)
+        self.assertLessEqual(sleep.call_args.args[0], 6)
+        third = self.connection.execute("SELECT scoring_method FROM jobs WHERE id='linkedin:3'").fetchone()[0]
+        self.assertEqual('title_only', third)
+
+    def test_linkedin_search_failure_skips_descriptions_without_double_penalty(self):
+        db.save_job(self.connection, posting('linkedin:queued', description=''))
+        failed_sources = [{'source': 'linkedin: data analyst @ Seattle', 'board': 'linkedin',
+                           'status': 'failed', 'count': 0, 'error': 'HTTP 429'}]
+        with patch.object(agent, 'collect_jobs', return_value=([], failed_sources, ['HTTP 429'])), \
+             patch.object(agent.linkedin, 'fetch_description') as fetch, \
+             patch.object(agent, 'Brain', return_value=self.fake_brain()):
+            agent.pipeline(copy.deepcopy(self.cfg), self.profile, self.connection)
+        fetch.assert_not_called()
+        method = self.connection.execute("SELECT scoring_method FROM jobs WHERE id='linkedin:queued'").fetchone()[0]
+        self.assertEqual('title_only', method)
+        failures = self.connection.execute("SELECT failures FROM source_health WHERE source='linkedin'").fetchone()[0]
+        self.assertEqual(1, failures)
+
+    def test_disabled_linkedin_board_skips_description_fetches(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg['boards'] = {'linkedin': False, 'indeed': False}
+        db.save_job(self.connection, posting('linkedin:queued', description=''))
+        with patch.object(agent, 'collect_jobs', return_value=([], [], [])), \
+             patch.object(agent.linkedin, 'fetch_description') as fetch, \
+             patch.object(agent, 'Brain', return_value=self.fake_brain()):
+            agent.pipeline(cfg, self.profile, self.connection)
+        fetch.assert_not_called()
+        method = self.connection.execute("SELECT scoring_method FROM jobs WHERE id='linkedin:queued'").fetchone()[0]
+        self.assertEqual('title_only', method)
 
 
 if __name__ == '__main__':

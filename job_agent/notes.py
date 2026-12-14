@@ -5,6 +5,7 @@ it shortlists only the strongest matches. The "why this role" line names only
 skills that appear both in the posting and in the person's profile.
 """
 import hashlib
+import json
 import re
 
 from job_agent.brain import _contains, _normalized, _skill_terms
@@ -69,21 +70,65 @@ def stats_line(stats, short, job=None):
             f"You're one of the {kept}.")
 
 
-def compose_note(job, profile, style='witty', variant=0, creator=None, stats=None):
+def _summary(project, limit=150):
+    """First highlight, cut to its first sentence and a readable length."""
+    text = str((project.get('highlights') or [''])[0]).strip()
+    text = re.split(r'(?<=[.!?])\s', text)[0]
+    if len(text) > limit:
+        text = text[:limit].rsplit(' ', 1)[0].rstrip(',;:') + '…'
+    return text
+
+
+def project_gallery(job, profile, skip_url='', picked=()):
+    """Every linked project except the lead one, most relevant to this job first.
+
+    Showing the whole collection means a wrong guess about relevance costs only the order.
+    """
+    stories = {str(st.get('url') or '').rstrip('/'): st for st in profile.get('cover_letter_stories') or [] if st.get('url')}
+    text = _normalized(str(job.get('title') or '') + ' ' + str(job.get('description') or ''))
+    title = _normalized(str(job.get('title') or ''))
+    order = {i: n for n, i in enumerate(picked)}
+
+    def rank(project):
+        story = stories.get(str(project.get('url')).rstrip('/'), {})
+        words = set(_normalized(' '.join([project.get('name', '')] + list(project.get('highlights') or []))).split())
+        keywords = [_normalized(k) for k in story.get('keywords') or []]
+        score = sum(3 if _contains(title, k) else 1 for k in keywords if k and _contains(text, k))
+        score += sum(1 for w in words if len(w) > 4 and _contains(text, w)) / 4
+        return (order.get(story.get('id'), 99), -score)
+    projects = [x for x in profile.get('projects') or []
+                if x.get('url') and str(x['url']).rstrip('/') != str(skip_url or '').rstrip('/')]
+    return sorted(projects, key=rank)
+
+
+def lead_story(job, profile, variant=0):
+    """The story compose_note would lead with (AI pick first, then keyword relevance)."""
+    stories = profile.get('cover_letter_stories') or []
+    if not stories:
+        return None
+    title = str(job.get('title') or '')
+    text = (title + ' ' + str(job.get('description') or '')).lower()
+    ranked = sorted(stories, key=lambda st: sum((3 if k.lower() in title.lower() else 1)
+                                               for k in st.get('keywords', []) if k.lower() in text), reverse=True)
+    picked = ai_story_ids(job, profile)
+    ranked = [st for i in picked for st in ranked if st.get('id') == i] + [st for st in ranked if st.get('id') not in picked]
+    return ranked[variant % min(3, len(ranked))]
+
+
+def compose_note(job, profile, style='witty', variant=0, creator=None, stats=None, flourish=None):
     stories = profile.get('cover_letter_stories') or []
     if not stories:
         raise ValueError('Add verified cover_letter_stories to profile.yaml first.')
     title = str(job.get('title') or 'the role')
     company = str(job.get('company') or 'your team')
-    text = (title + ' ' + str(job.get('description') or '')).lower()
-
-    def relevance(story):
-        return sum((3 if k.lower() in title.lower() else 1) for k in story.get('keywords', []) if k.lower() in text)
-    ranked = sorted(stories, key=relevance, reverse=True)
     # The local model's picks (when available) lead; keyword ranking fills the rest.
     picked = ai_story_ids(job, profile)
-    ranked = [s for i in picked for s in ranked if s.get('id') == i] + [s for s in ranked if s.get('id') not in picked]
-    story = ranked[variant % min(3, len(ranked))]
+    story = lead_story(job, profile, variant)
+    if isinstance(flourish, str):
+        try:
+            flourish = json.loads(flourish)
+        except ValueError:
+            flourish = None
 
     name = str(profile.get('name') or 'The candidate')
     short = str(profile.get('preferred_name') or (name.split() or ['The candidate'])[0])
@@ -129,12 +174,26 @@ def compose_note(job, profile, style='witty', variant=0, creator=None, stats=Non
         intro += ' ' + fact
     exhibit = f"Exhibit A, straight from {short}'s own work:" if witty else f"{short}'s project note:"
     paragraphs = [intro, exhibit, story['body'].strip()]
+    own = flourish if isinstance(flourish, dict) and flourish.get('story') == story.get('id') else {}
+    if witty and own.get('bridge'):
+        paragraphs.append(own['bridge'])
     if style != 'concise':
         paragraphs.append(str(story.get('insight') or '').strip())
     paragraphs.append(str(story.get('question') or FALLBACK_QUESTION).strip())
     if story.get('url'):
         paragraphs.append('Project: ' + story['url'])
+    gallery = project_gallery(job, profile, story.get('url'), picked)
+    if gallery:
+        if style == 'concise':
+            lines = [f"- {x['name']}: {x['url']}" for x in gallery]
+            heading = f'More of {short}\'s projects:'
+        else:
+            lines = [f"- {x['name']} — {_summary(x)} {x['url']}" for x in gallery]
+            heading = (f"And because one exhibit is never enough, the rest of {short}'s collection, most relevant first:"
+                       if witty else f'Other projects by {short}, most relevant first:')
+        paragraphs.append(heading + '\n' + '\n'.join(lines))
     paragraphs.append(f'{short} reviews and sends every application personally — I only do the reading and the shortlisting.')
     if witty:
-        paragraphs.append(POSTSCRIPTS[(index + variant) % len(POSTSCRIPTS)].format(short=short, his=his))
+        canned = POSTSCRIPTS[(index + variant) % len(POSTSCRIPTS)].format(short=short, his=his)
+        paragraphs.append(own.get('ps') if own.get('ps') and variant == 0 else canned)
     return '\n\n'.join(p.strip() for p in paragraphs if p.strip())
