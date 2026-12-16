@@ -233,3 +233,6 @@ Task Scheduler: https://learn.microsoft.com/en-us/powershell/module/scheduledtas
   hints that add anything not in that story are dropped. Works without AI with standard questions.
 - LinkedIn "Title only" matches are re-read and re-scored once LinkedIn answers again; a board
   switched off for blocking is switched back on after 24 hours (cooldowns still apply).
+- Before the application window opens, one public request checks that an employer-board posting
+  (Greenhouse/Lever/Ashby) still exists; a clear 404 offers to dismiss it. Doubt never blocks applying.
+- Note jokes rotate through several ideas per job and reject worn-out phrases, so notes differ.

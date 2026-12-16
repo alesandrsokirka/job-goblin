@@ -523,6 +523,12 @@ class AppState:
             earlier = applied_before(dict(row), applied_roles(c))
         if earlier and not data.get('again'):
             return {'ok': False, 'mode': 'duplicate', 'applied': earlier}
+        if not data.get('anyway') and addlink.posting_closed(dict(row)):
+            # The employer took the posting down: don't spend time on it.
+            with contextlib.closing(connection()) as c:
+                c.execute("UPDATE jobs SET score_reason='Closed: the employer removed this posting. ' || COALESCE(score_reason,'') WHERE id=? AND COALESCE(score_reason,'') NOT LIKE 'Closed:%'", (row['id'],))
+                c.commit()
+            return {'ok': False, 'mode': 'closed'}
         profile = pipeline.load_yaml('profile.yaml')
         with contextlib.closing(connection()) as c:
             profile['standard_answers'] = load_standard(c)

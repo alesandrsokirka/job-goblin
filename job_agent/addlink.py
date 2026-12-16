@@ -271,3 +271,26 @@ def job_from_link(url):
     found = from_page(url)
     key = re.sub(r'[^a-z0-9]+', '-', (host + parts.path).lower()).strip('-')[:120]
     return {'id': f'web:{key}', 'board': 'web', 'url': url, 'posted': 'Added from your link', **found}
+
+
+def posting_closed(job):
+    """True only when the employer's own job board says this posting is gone (404/410).
+
+    One quick public request before applying; any doubt (timeouts, other errors) counts as open.
+    """
+    parts = str(job.get('direct_job_id') or job.get('id') or '').split(':')
+    if len(parts) < 3 or parts[0] not in ('greenhouse', 'lever', 'ashby'):
+        return False
+    ats, token, job_id = parts[0], parts[1], ':'.join(parts[2:])
+    if not re.fullmatch(r'[\w.-]+', token) or not re.fullmatch(r'[\w-]+', job_id):
+        return False
+    try:
+        if ats == 'greenhouse':
+            url = f'https://boards-api.greenhouse.io/v1/boards/{token}/jobs/{job_id}'
+        elif ats == 'lever':
+            url = f'https://api.lever.co/v0/postings/{token}/{job_id}'
+        else:
+            return all(item.get('id') != job_id for item in ashby.fetch(token))
+        return requests.get(url, headers=HEADERS, timeout=(4, 8)).status_code in (404, 410)
+    except Exception:
+        return False

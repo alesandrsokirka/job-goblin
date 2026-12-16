@@ -1,5 +1,6 @@
 """Local Ollama matching with a deterministic, useful offline fallback."""
 
+import hashlib
 import json
 import logging
 import re
@@ -267,17 +268,21 @@ class Brain:
         if not self.online or not story.get("body"):
             return None
         facts = " ".join(str(story.get(k) or "") for k in ("hook", "body", "insight")) + " " + self._profile_blurb()
+        angle = JOKE_ANGLES[int(hashlib.sha256(str(job.get("id") or job.get("title")).encode()).hexdigest()[:6], 16)
+                            % len(JOKE_ANGLES)]
         prompt = (
             f"You are the cheeky but professional AI agent that writes {short}'s cover notes. You are the agent, "
             f"not {short}. Write two short, genuinely funny lines for this employer:\n"
             f"1. bridge: one or two sentences (max 40 words) connecting the project story below to what this "
             f"job actually involves. Playful, specific to the job, warm.\n"
-            f"2. ps: one P.S. sentence (max 30 words): a light joke about being an AI agent job hunting, tied to "
-            f"this company or role. The agent only reads and shortlists; {short} reviews and sends every "
+            f"2. ps: one P.S. sentence (max 30 words), tied to this company or role. Joke idea for this one: "
+            f"{angle} Put it in your own fresh words (do not copy the idea's wording) and speak as 'I'. The agent only reads and shortlists; {short} reviews and sends every "
             f"application, so never joke that the agent applied, submitted or skipped human review.\n"
             f"Voice: you are the agent. The project belongs to {short}: write '{short}'s project' or '{short} built', "
             "never 'my project', 'I built', 'I created', 'we' or 'our'. Talk to the employer as 'you'/'your team'. "
-            "Avoid stock openings like 'Your job involves' and the phrase 'much like'.\n"
+            "Avoid stock openings like 'Your job involves' and 'As an AI agent', and the worn-out words "
+            "'thrilled', 'aligns', 'much like', 'excited', 'leverage'. Start the bridge with a concrete duty or "
+            "tool from the posting, then show how the project answers it.\n"
             "Rules: use ONLY facts from STORY, CANDIDATE and the job posting. Do not add numbers, tools, "
             "employers, titles, years of experience or achievements that are not written there. No flattery "
             "clichés ('passionate', 'rockstar', 'dream job'). No emojis.\n"
@@ -285,7 +290,7 @@ class Brain:
             f"STORY (verified): {json.dumps({k: story.get(k) for k in ('hook', 'body', 'insight')}, ensure_ascii=False)}\n"
             f"CANDIDATE (verified): {self._profile_blurb()}\n" + self._posting(job))
         job_text = " ".join(str(job.get(k) or "") for k in ("title", "company", "location", "description"))
-        for _ in range(2):   # creative output gets one retry when it fails the fact check
+        for _ in range(3):   # creative output gets retries when it fails the fact or freshness check
             try:
                 data = json.loads(self._generate(prompt, want_json=True, max_tokens=300, temperature=0.8))
             except (requests.RequestException, ValueError, TypeError) as exc:
@@ -296,8 +301,9 @@ class Brain:
             bridge, ps = str(data.get("bridge") or "").strip(), str(data.get("ps") or "").strip()
             if ps and not ps.lower().startswith("p.s"):
                 ps = "P.S. " + ps
-            names = [short, str(job.get("company") or ""), "AI", "I", "P.S.", "PS"]
+            names = [short, str(job.get("company") or ""), "AI", "I", "P.S.", "PS", "PC"]
             if flourish_ok(bridge, facts, job_text, names, 320) and flourish_ok(ps, facts, job_text, names, 240) \
+                    and not WORN_OUT.search(bridge) and not WORN_OUT.search(ps) \
                     and not WRONG_VOICE.search(bridge) and not re.search(r"\b(we|our|ours|us)\b|\bI (built|created|made|designed)\b", ps, re.I):
                 return {"story": story.get("id"), "bridge": bridge, "ps": ps}
         return None
@@ -352,8 +358,19 @@ class Brain:
         return "\n\n".join(p for p in paragraphs if p)
 
 
+JOKE_ANGLES = (
+    "the agent never sleeps and reads job postings at hours no human should.",
+    "the agent has strong opinions about job-description buzzwords, and this posting was refreshingly clear (only if it was).",
+    "the agent needs no coffee, desk or vacation days, but its human does.",
+    "the agent is slightly jealous that its human gets the interview while it gets more postings to read.",
+    "the agent is picky by design and rejects most postings it reads.",
+    "the agent runs on a home PC and would like the employer to know the fan gets loud when a posting is this interesting.",
+    "the agent can read a thousand postings but still cannot shake hands, so its human will handle that part.",
+    "something specific and concrete in this posting that the agent found charming or unusual.",
+)
+WORN_OUT = re.compile(r"\bthrilled\b|\baligns?\b|\bmuch like\b|\bexcited\b|\bleverag\w*|^\s*(P\.S\.\s*)?As an AI agent\b", re.I)
 BOASTS = re.compile(r"\b(years? of experience|expert|guarantee|certified|degree|ph\.?d|passionate|rock ?star|ninja|"
-                    r"dream job|world[- ]class|award|promoted|led a team|managed a team|perfect(ly)?|"
+                    r"dream job|great fit|ideal candidate|world[- ]class|award|promoted|led a team|managed a team|perfect(ly)?|"
                     r"\d+\s*% (confident|sure|fit|match))\b", re.I)
 # In the bridge the agent talks about the candidate's work, never as its own or the employer's.
 WRONG_VOICE = re.compile(r"\b(my|mine|we|our|ours|us)\b|\bI (built|created|made|designed|developed)\b", re.I)

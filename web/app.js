@@ -32,6 +32,10 @@ async function applyJob(employerUrl=''){
       if(!confirm('You already applied to '+r.applied.title+' at '+j.company+' on '+r.applied.date+'. Apply again?'))return false;
       r=await api('/api/apply',{...payload,again:true});
     }
+    if(r.mode==='closed'){
+      if(!confirm(j.company+' has taken this posting down, so it is probably closed. Dismiss it? (Cancel opens it anyway.)')){r=await api('/api/apply',{...payload,again:true,anyway:true})}
+      else{await api('/api/job',{id:j.id,status:'dismissed'});toast('Dismissed: the employer removed this posting.');await refresh(true);return false}
+    }
     if(r.mode==='blocked'){window.showMissing(r);return false}
     j.status=j.status==='applied'?'applied':'applying';
     view=j.status;selected=j.id;

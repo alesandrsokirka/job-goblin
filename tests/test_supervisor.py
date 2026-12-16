@@ -1053,3 +1053,20 @@ class TrackerTests(AppSetupTests):
         self.assertEqual('', prep[1]['angle'])                          # invented hint removed, question kept
         self.assertEqual('My pipe project runs dbt with 44 tests.', prep[0]['story'])
         self.assertEqual(4, len(app.interview_prep(job, profile, None)))   # works without AI too
+
+
+class ClosedPostingTests(unittest.TestCase):
+    def test_only_a_clear_404_counts_as_closed(self):
+        from job_agent import addlink
+        gone, fine = MagicMock(status_code=404), MagicMock(status_code=200)
+        job = {'id': 'greenhouse:acme:123'}
+        with patch.object(addlink.requests, 'get', return_value=gone):
+            self.assertTrue(addlink.posting_closed(job))
+            self.assertTrue(addlink.posting_closed({'id': 'linkedin:5', 'direct_job_id': 'lever:acme:ab-12'}))
+        with patch.object(addlink.requests, 'get', return_value=fine):
+            self.assertFalse(addlink.posting_closed(job))
+        with patch.object(addlink.requests, 'get', side_effect=addlink.requests.ConnectionError('offline')):
+            self.assertFalse(addlink.posting_closed(job))            # doubt never blocks applying
+        with patch.object(addlink.requests, 'get', return_value=gone) as get:
+            self.assertFalse(addlink.posting_closed({'id': 'linkedin:5'}))   # job boards are not asked
+            get.assert_not_called()
