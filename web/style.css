@@ -69,3 +69,11 @@ dialog.wizard{width:min(640px,94vw)}.wizard .field{margin:14px 0}.wizard input:n
 #assist-dialog p{font-size:.89rem;color:var(--muted);line-height:1.5}
 #assist-message{white-space:pre-wrap}
 #assist-dialog textarea{width:100%;resize:vertical}
+.tracker{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:12px 0;background:#fbfcfb;display:grid;gap:10px}
+.tracker-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}.tracker-label{font-size:.75rem;color:var(--muted);font-weight:600}
+.stage-pills{display:flex;flex-wrap:wrap;gap:5px}.stage-pills button,.tracker button{padding:5px 11px;border-radius:30px;font-size:.74rem;font-weight:600;background:#fff;color:var(--muted);border:1px solid var(--line)}
+.stage-pills button.on{background:#e4eeeb;color:var(--teal);border-color:#b8d0c9}
+.follow-up{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff6e8;border:1px solid #f0d9ae;border-radius:10px;padding:8px 10px;font-size:.8rem}.follow-up span{flex:1;min-width:180px}
+.prep-list{margin:6px 0 0;padding-left:20px;display:grid;gap:10px;font-size:.84rem}.prep-angle{color:var(--teal);margin-top:3px}.prep-list details{margin-top:3px}.prep-list summary{cursor:pointer;color:var(--muted);font-size:.76rem}.prep-list p{margin:4px 0 0;color:#445}
+.tracker-strip{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.74rem;color:var(--muted);margin:0 0 10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.tracker-strip b{color:var(--ink,#1d2b29)}.tracker-strip .due,.tracker-strip .due b{color:#b8620f}#count-applied.due{background:#f6b94a;color:#3a2600}

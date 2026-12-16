@@ -370,6 +370,9 @@ def flourish_ok(text, facts, job_text, names=(), limit=300):
     known = (str(facts) + " " + str(job_text)).lower()
     if re.search(r"already applied|applied (to|for)|i submitted|no human|without (a )?human|pretend(ing)? to be", text, re.I):
         return False   # contradicts how the agent works: a person reviews and sends everything
+    if re.search(r"\bto apply\b|\bI(?:'|\u2019)?m applying\b|\bI am applying\b", text, re.I) and \
+            not re.search(r"\bnot\b[^.]{0,25}\bappl", text, re.I):
+        return False   # the agent never applies; saying it is "not applying" is fine
     for plus in re.findall(r"\d+\+", text):
         if plus not in known:
             return False
@@ -387,3 +390,12 @@ def flourish_ok(text, facts, job_text, names=(), limit=300):
             if clean not in known:
                 return False
     return True
+
+
+def mostly_from(text, source, share=0.7):
+    """True when most of the meaningful words in text already appear in source."""
+    coaching = {'mention', 'emphasize', 'emphasise', 'highlight', 'describe', 'explain', 'focus', 'talk', 'show',
+                'stress', 'point', 'about', 'that', 'this', 'with', 'your', 'project', 'story', 'example', 'part', 'which'}
+    words = [w for w in re.findall(r"[a-z][a-z0-9+#-]{3,}", str(text).lower()) if w not in coaching]
+    known = str(source).lower()
+    return bool(words) and sum(1 for w in words if w in known or w.rstrip('s') in known or w[:6] in known) / len(words) >= share

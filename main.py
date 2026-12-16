@@ -249,6 +249,34 @@ def pipeline(cfg, profile, conn, dry_run=False):
         db.save_score(conn, job)
         processed += 1
         log.info('Scored %s: %s @ %s', job['score'], job['title'], job['company'])
+    if not dry_run and not description_failed:
+        # LinkedIn is answering again: read the descriptions of matches that were judged by title alone.
+        for job in db.title_only_jobs(conn, cfg.get('min_score', 55), li_max_desc - linkedin_desc_fetches):
+            if time.monotonic() >= deadline:
+                break
+            if linkedin_desc_fetches > 0 and li_desc_delay > 0:
+                time.sleep(random.uniform(li_desc_delay, li_desc_delay * 1.5))
+            linkedin_desc_fetches += 1
+            try:
+                job['description'] = linkedin.fetch_description(job)
+            except Exception as exc:
+                if getattr(exc, 'status_code', None) in (404, 410):
+                    job.update(score=0, score_reason='Posting is no longer available', scoring_method='expired')
+                    db.save_score(conn, job)
+                    continue
+                supervisor.record_failure(conn, 'linkedin', str(exc))
+                log.warning('LinkedIn descriptions unavailable again: %s', exc)
+                break
+            job.pop('scoring_method', None)
+            if not mode_allowed(job, modes, home):
+                job.update(score=0, score_reason=exclusion_reason(job, modes, home), scoring_method='remote_filter')
+            else:
+                job['score'], job['score_reason'] = brain.score(job)
+                job.setdefault('scoring_method', 'ollama' if brain.online else 'keywords')
+            db.save_score(conn, job)
+            conn.execute('UPDATE jobs SET story_ids=NULL, flourish=NULL WHERE id=?', (job['id'],))   # note follows the full text
+            conn.commit()
+            log.info('Re-scored with full description %s: %s @ %s', job['score'], job['title'], job['company'])
     if not dry_run and cfg.get('direct_links', True):
         try:
             linked = direct.link_jobs(conn, cfg.get('min_score', 55), deadline=deadline)

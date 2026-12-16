@@ -23,7 +23,7 @@ import yaml
 
 import main as pipeline
 from job_agent import __version__, addlink, ai_setup, apply_window, db, direct, letters, onboarding, salary, supervisor, window
-from job_agent.brain import Brain
+from job_agent.brain import Brain, flourish_ok, mostly_from
 from job_agent.notes import ai_story_ids, compose_note
 from job_agent.remote import MODE_NAMES, clean_modes, mode_allowed, work_mode, work_modes
 
@@ -38,11 +38,92 @@ CREATE TABLE IF NOT EXISTS app_jobs (
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);'''
 
 
+STAGES = {'': 'Waiting for a reply', 'replied': 'They replied', 'interview': 'Interview', 'offer': 'Offer', 'rejected': 'Not this time'}
+FOLLOW_UP_DAYS = 7
+
+
 def connection():
     c = db.connect()
     c.executescript(SCHEMA)
+    columns = {r[1] for r in c.execute('PRAGMA table_info(app_jobs)')}
+    for name, kind in (('stage', "TEXT DEFAULT ''"), ('stage_at', 'REAL'), ('followup_at', 'REAL'), ('prep', 'TEXT')):
+        if name not in columns:   # what happened after applying
+            c.execute(f'ALTER TABLE app_jobs ADD COLUMN {name} {kind}')
     direct.ensure(c)
     return c
+
+
+def follow_up_due(job, now=None):
+    """Applied a week ago (or followed up a week ago) and still no reply."""
+    if job.get('status') != 'applied' or job.get('stage') or not job.get('applied_at'):
+        return False
+    return (now or time.time()) - max(job['applied_at'], job.get('followup_at') or 0) >= FOLLOW_UP_DAYS * 86400
+
+
+def tracker_stats(jobs, now=None):
+    """Plain numbers about applications sent: replies, interviews, offers, follow-ups waiting."""
+    now = now or time.time()
+    applied = [j for j in jobs if j.get('status') == 'applied']
+    count = lambda *stages: sum(1 for j in applied if (j.get('stage') or '') in stages)
+    answered = count('replied', 'interview', 'offer', 'rejected')
+    return {'applied': len(applied), 'this_week': sum(1 for j in applied if (j.get('applied_at') or 0) > now - 7 * 86400),
+            'waiting': count(''), 'answered': answered, 'interviews': count('interview', 'offer'), 'offers': count('offer'),
+            'rejected': count('rejected'), 'reply_rate': round(100 * answered / len(applied)) if applied else 0,
+            'follow_ups': sum(1 for j in applied if follow_up_due(j, now))}
+
+
+def follow_up_text(job, profile):
+    """A short, honest check-in in the person's own voice. Nothing here is invented."""
+    when = time.strftime('%B %d', time.localtime(job.get('applied_at') or time.time())).replace(' 0', ' ')
+    name = str(profile.get('preferred_name') or profile.get('name') or '').strip()
+    return (f"Hello {job.get('company') or 'there'} team,\n\n"
+            f"I applied for the {job.get('title') or 'open'} role on {when} and wanted to check in. "
+            f"I'm still very interested and glad to share anything that would help with your decision.\n\n"
+            f"Thank you for your time,\n{name}").strip()
+
+
+def interview_prep(job, profile, brain=None):
+    """Likely interview questions, each tied to one of the person's verified stories.
+
+    The model proposes questions and picks a story for each; the story text itself is never rewritten.
+    """
+    stories = [s for s in profile.get('cover_letter_stories') or [] if s.get('id') and s.get('body')]
+    if not stories:
+        return []
+    by_id = {s['id']: s for s in stories}
+    text = (str(job.get('title') or '') + ' ' + str(job.get('description') or '')).lower()
+    ranked = sorted(stories, key=lambda s: -sum(1 for k in s.get('keywords') or [] if str(k).lower() in text))
+    picks = []
+    if brain is not None and getattr(brain, 'online', False):
+        catalog = [{'id': s['id'], 'story': s['body'][:500]} for s in stories]
+        prompt = ("List the six interview questions this employer is most likely to ask for this job: a mix of technical "
+                  "questions about the main tools and duties in the posting and behavioral questions. For each, pick the ONE "
+                  "verified candidate story that best supports an answer, and give a short 'angle' (max 25 words) saying which "
+                  "part of that story to emphasize. Use only facts from the stories and the posting; add no numbers or tools. "
+                  'Reply ONLY with JSON: {"questions": [{"question": "...", "story_id": "...", "angle": "..."}]}\n'
+                  "VERIFIED STORIES: " + json.dumps(catalog, ensure_ascii=False) + "\n" + brain._posting(job))
+        try:
+            data = brain.generate_json(prompt, max_tokens=900)
+            facts = ' '.join(s['body'] for s in stories)
+            for item in (data.get('questions') if isinstance(data, dict) else None) or []:
+                question = str((item or {}).get('question') or '').strip()
+                story = by_id.get(str(item.get('story_id') or ''))
+                if not question or len(question) > 240 or not story:
+                    continue
+                angle = str(item.get('angle') or '').strip()
+                if not flourish_ok(angle, facts, text, [str(job.get('company') or '')], 220) \
+                        or not mostly_from(angle, story['body'] + ' ' + ' '.join(map(str, story.get('keywords') or []))):
+                    angle = ''   # the question is still useful; the unverified hint is not
+                picks.append({'question': question, 'story_id': story['id'], 'angle': angle})
+        except Exception as exc:
+            logging.getLogger('app').warning('Interview prep by AI failed: %s', exc)
+    if not picks:   # no AI: standard questions matched to the most relevant stories
+        standard = ['Walk me through a project you are proud of and your part in it.',
+                    'Tell me about a time data quality or a failing process caused a problem. What did you do?',
+                    'How do you decide what to automate and what a person should still check?',
+                    f"Why are you interested in the {job.get('title') or 'role'} position at {job.get('company') or 'our company'}?"]
+        picks = [{'question': q, 'story_id': ranked[i % len(ranked)]['id'], 'angle': ''} for i, q in enumerate(standard)]
+    return [{**x, 'story': by_id[x['story_id']]['body'].strip(), 'url': by_id[x['story_id']].get('url', '')} for x in picks[:6]]
 
 
 def load_config(c=None):
@@ -275,7 +356,7 @@ class AppState:
             standard = load_standard(c)
             modes, home = work_modes(cfg, profile, c, default=None if (profile.get('requirements') or {}).get('work_modes') else ['remote']), str(profile.get('location') or '')
             rows = c.execute('''SELECT j.*, a.status AS app_status,a.note AS app_note,a.style,
-                a.variant,a.applied_at,a.opened_at FROM jobs j LEFT JOIN app_jobs a ON a.job_id=j.id
+                a.variant,a.applied_at,a.opened_at,a.stage,a.stage_at,a.followup_at,a.prep FROM jobs j LEFT JOIN app_jobs a ON a.job_id=j.id
                 WHERE j.board!='sample' AND (j.score>=? OR j.added_by_user=1)
                 ORDER BY j.added_by_user=1 AND j.score IS NULL DESC, j.score DESC, j.first_seen DESC''',
                 (cfg.get('min_score', 55),)).fetchall()
@@ -287,6 +368,12 @@ class AppState:
                     continue
                 j['work_mode'] = MODE_NAMES[work_mode(j)]
                 j['status'] = j.pop('app_status') or ('applied' if j['applied'] else 'new')
+                j['stage'] = j.get('stage') or ''
+                j['follow_up_due'] = follow_up_due(j)
+                try:
+                    j['prep'] = json.loads(j['prep']) if j.get('prep') else None
+                except ValueError:
+                    j['prep'] = None
                 if not mine and j['status'] == 'new' and (j.get('first_seen') or 0) < time.time() - 45 * 86400:
                     continue
                 untouched = j['app_note'] is None
@@ -332,7 +419,7 @@ class AppState:
                 'setup_needed': not onboarding.profile_ready(profile),
                 'version': __version__, 'build': BUILD,
                 'supervisor': panel,
-                'applying': self.applier.snapshot(),
+                'applying': self.applier.snapshot(), 'tracker': tracker_stats(jobs),
                 'apply_ready': apply_readiness({**profile, 'standard_answers': standard}),
                 'ai': {'model': cfg.get('ollama', {}).get('model'),
                        'enabled': cfg.get('ollama', {}).get('enabled', True), 'job': self.ai_job.snapshot()}}
@@ -579,6 +666,40 @@ class AppState:
             with contextlib.closing(connection()) as c:
                 c.execute("UPDATE jobs SET score=0, score_reason=? WHERE id=?", (f'Could not score: {exc}'[:300], job['id']))
                 c.commit()
+
+    def track(self, data):
+        """After applying: record the stage, a follow-up, or prepare for the interview."""
+        with contextlib.closing(connection()) as c:
+            row = c.execute('''SELECT j.*, a.status, a.stage, a.applied_at, a.followup_at FROM jobs j
+                               JOIN app_jobs a ON a.job_id=j.id WHERE j.id=?''', (data.get('id'),)).fetchone()
+            if not row or row['status'] != 'applied':
+                raise ValueError('Mark the job as applied first')
+            job = dict(row)
+            if 'stage' in data:
+                if data['stage'] not in STAGES:
+                    raise ValueError('Unknown stage')
+                c.execute('UPDATE app_jobs SET stage=?, stage_at=?, updated_at=? WHERE job_id=?',
+                          (data['stage'], time.time(), time.time(), job['id']))
+                c.commit()
+                return {'ok': True, 'stage': data['stage']}
+            if data.get('action') == 'follow_up_text':
+                return {'ok': True, 'text': follow_up_text(job, pipeline.load_yaml('profile.yaml'))}
+            if data.get('action') == 'followed_up':
+                c.execute('UPDATE app_jobs SET followup_at=?, updated_at=? WHERE job_id=?', (time.time(), time.time(), job['id']))
+                c.commit()
+                return {'ok': True}
+        if data.get('action') == 'prep':
+            profile = pipeline.load_yaml('profile.yaml')
+            with contextlib.closing(connection()) as c:
+                brain = Brain(load_config(c), profile)
+            prep = interview_prep(job, profile, brain)
+            if not prep:
+                raise ValueError('Add projects or stories first (Projects in the sidebar)')
+            with contextlib.closing(connection()) as c:
+                c.execute('UPDATE app_jobs SET prep=? WHERE job_id=?', (json.dumps(prep), job['id']))
+                c.commit()
+            return {'ok': True, 'prep': prep, 'by_ai': bool(getattr(brain, 'online', False))}
+        raise ValueError('Unknown action')
 
     def save_projects(self, data):
         """Replace the project collection; each linked project also becomes a cover-note story."""
@@ -860,6 +981,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = state.update_job(data)
             elif self.path == '/api/open':
                 result = state.open_job(data)
+            elif self.path == '/api/track':
+                result = state.track(data)
             elif self.path == '/api/projects':
                 result = state.save_projects(data)
             elif self.path == '/api/add-link':

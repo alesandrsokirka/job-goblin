@@ -226,3 +226,10 @@ Task Scheduler: https://learn.microsoft.com/en-us/powershell/module/scheduledtas
 - Add a job by link: paste a LinkedIn, Greenhouse, Lever, Ashby or any careers-page link above
   the list; the app reads that one public page (schema.org JobPosting for other sites), scores
   it, and always shows it. It never signs in to LinkedIn or works around blocks.
+- After applying: each applied job has a stage (waiting, replied, interview, offer, not this time),
+  a follow-up reminder after 7 days without a reply (with a ready message to copy), and numbers
+  for the Applied list (reply rate, interviews, offers).
+- Interview prep: the local model lists likely questions and ties each to one verified story;
+  hints that add anything not in that story are dropped. Works without AI with standard questions.
+- LinkedIn "Title only" matches are re-read and re-scored once LinkedIn answers again; a board
+  switched off for blocking is switched back on after 24 hours (cooldowns still apply).

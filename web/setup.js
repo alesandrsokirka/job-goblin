@@ -284,6 +284,8 @@ window.onAppData = d => {
     box.querySelectorAll('button').forEach(b => { const on = modes.includes(b.dataset.mode); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
     const label = document.getElementById('metric-matches-label');
     if (label) label.textContent = modes.map(m => names[m].toLowerCase()).join(' + ') + ' matches to explore';
+    const tag = document.getElementById('mode-tag');
+    if (tag) tag.textContent = modes.length === 1 && modes[0] === 'remote' ? '100% remote' : modes.map(m => names[m]).join(' · ');
   };
   box.querySelectorAll('button').forEach(b => b.onclick = async () => {
     if (!current) return;
@@ -444,5 +446,67 @@ window.onAppData = d => {
       toast(`Saved ${r.projects.length} project(s). Notes will feature them; the AI re-picks the best one per job on the next search.`);
       refresh(true);
     } catch (err) { toast(err.message); }
+  };
+})();
+
+
+// ---------------------------------------------------------------- after applying: stages, follow-ups, interview prep
+(() => {
+  const STAGES = [['', 'Waiting for a reply'], ['replied', 'They replied'], ['interview', 'Interview'], ['offer', 'Offer'], ['rejected', 'Not this time']];
+  const days = t => Math.max(0, Math.floor((Date.now() / 1000 - t) / 86400));
+  const prepHtml = prep => `<ol class="prep-list">${prep.map(q => `<li><strong>${esc(q.question)}</strong>${q.angle ? `<div class="prep-angle">Angle: ${esc(q.angle)}</div>` : ''}<details><summary>Your story to use</summary><p>${esc(q.story)}</p></details></li>`).join('')}</ol>`;
+
+  function panel() {
+    const j = current(), host = document.getElementById('detail');
+    const head = host && host.querySelector('.detail-head');
+    if (!j || j.status !== 'applied' || !head) return;
+    const box = document.createElement('div');
+    box.className = 'tracker';
+    box.innerHTML = `<div class="tracker-row"><span class="tracker-label">Applied ${j.applied_at ? days(j.applied_at) + ' day(s) ago' : ''} · what happened?</span>
+      <div class="stage-pills">${STAGES.map(([k, name]) => `<button type="button" data-stage="${k}" class="${(j.stage || '') === k ? 'on' : ''}">${name}</button>`).join('')}</div></div>
+      ${j.follow_up_due ? `<div class="follow-up"><span>No reply for a week. A short, polite check-in often helps.</span><button type="button" id="fu-copy">Copy follow-up message</button><button type="button" id="fu-done">I followed up</button></div>` : ''}
+      ${['interview', 'replied'].includes(j.stage) ? `<div class="prep"><div class="tracker-row"><span class="tracker-label">Interview prep</span><button type="button" id="prep-make">${j.prep ? 'Make new questions' : 'Prepare likely questions'}</button></div><div id="prep-body">${j.prep ? prepHtml(j.prep) : '<p class="muted">Your local AI lists likely questions for this job and matches each to one of your real project stories.</p>'}</div></div>` : ''}`;
+    head.after(box);
+    box.querySelectorAll('[data-stage]').forEach(b => b.onclick = async () => {
+      try { await api('/api/track', {id: j.id, stage: b.dataset.stage}); j.stage = b.dataset.stage; toast('Updated: ' + b.textContent + '.'); await refresh(true); }
+      catch (e) { toast(e.message); }
+    });
+    const copy = box.querySelector('#fu-copy'), done = box.querySelector('#fu-done'), make = box.querySelector('#prep-make');
+    if (copy) copy.onclick = async () => {
+      try { const r = await api('/api/track', {id: j.id, action: 'follow_up_text'}); await navigator.clipboard.writeText(r.text); toast('Follow-up message copied. Paste it into an email or LinkedIn message and send it yourself.'); }
+      catch (e) { toast(e.message || 'Clipboard unavailable.'); }
+    };
+    if (done) done.onclick = async () => { try { await api('/api/track', {id: j.id, action: 'followed_up'}); toast('Noted. I will remind you again in a week if there is still no reply.'); await refresh(true); } catch (e) { toast(e.message); } };
+    if (make) make.onclick = async () => {
+      make.disabled = true; make.textContent = 'Thinking… (up to a minute)';
+      try { const r = await api('/api/track', {id: j.id, action: 'prep'}); j.prep = r.prep; box.querySelector('#prep-body').innerHTML = prepHtml(r.prep); toast(r.by_ai ? 'Questions prepared by your local AI.' : 'Standard questions prepared (the local AI is off).'); }
+      catch (e) { toast(e.message); }
+      finally { make.disabled = false; make.textContent = 'Make new questions'; }
+    };
+  }
+
+  function strip() {
+    const old = document.getElementById('tracker-strip');
+    if (old) old.remove();
+    const list = document.getElementById('job-list'), t = data && data.tracker;
+    if (!list || !t || view !== 'applied' || !t.applied) return;
+    const el = document.createElement('div');
+    el.id = 'tracker-strip'; el.className = 'tracker-strip';
+    el.innerHTML = `<span><b>${t.applied}</b> applied</span><span><b>${t.this_week}</b> this week</span><span><b>${t.answered}</b> replies (${t.reply_rate}%)</span><span><b>${t.interviews}</b> interviews</span><span><b>${t.offers}</b> offers</span>${t.follow_ups ? `<span class="due"><b>${t.follow_ups}</b> to follow up</span>` : ''}`;
+    list.before(el);
+    list.querySelectorAll('[data-id]').forEach(card => {
+      const j = data.jobs.find(x => x.id === card.dataset.id), slot = card.querySelector('.card-bottom span');
+      if (j && slot) slot.textContent = j.follow_up_due ? '⏰ Follow up' : (STAGES.find(s => s[0] === (j.stage || '')) || STAGES[0])[1];
+    });
+  }
+
+  const baseDetail = renderDetail, baseList = renderList;
+  renderDetail = function () { baseDetail(); try { panel(); } catch (e) { console.error(e); } };
+  renderList = function () { baseList(); try { strip(); } catch (e) { console.error(e); } };
+  const hook = window.onAppData;
+  window.onAppData = d => {
+    if (hook) hook(d);
+    const badge = document.getElementById('count-applied'), n = d.tracker && d.tracker.follow_ups;
+    if (badge) { badge.classList.toggle('due', !!n); badge.title = n ? `${n} application(s) waiting a week without a reply` : ''; }
   };
 })();

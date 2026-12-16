@@ -1005,3 +1005,51 @@ class ProjectCollectionTests(AppSetupTests):
         self.assertEqual(['hand'], [s['id'] for s in saved['cover_letter_stories']])   # removed with its project
         with self.assertRaises(ValueError):
             self.state.save_projects({'projects': [{'name': 'x', 'url': 'http://insecure', 'highlights': ['a']}]})
+
+
+class TrackerTests(AppSetupTests):
+    def applied_job(self, days_ago):
+        with contextlib.closing(app.connection()) as c:
+            db.save_job(c, {'id': 'gh:9', 'board': 'greenhouse', 'title': 'Data Engineer', 'company': 'Acme',
+                            'location': 'Remote - United States', 'url': 'https://example.com/9', 'score': 80,
+                            'description': 'Fully remote. dbt pipelines in Python.'})
+        self.state.update_job({'id': 'gh:9', 'status': 'applied'})
+        with contextlib.closing(app.connection()) as c:
+            c.execute('UPDATE app_jobs SET applied_at=? WHERE job_id=?', (time.time() - days_ago * 86400, 'gh:9'))
+            c.commit()
+
+    def test_follow_up_is_due_after_a_week_until_handled(self):
+        self.applied_job(8)
+        snap = self.state.snapshot()
+        job = next(j for j in snap['jobs'] if j['id'] == 'gh:9')
+        self.assertTrue(job['follow_up_due'])
+        self.assertEqual(1, snap['tracker']['follow_ups'])
+        text = self.state.track({'id': 'gh:9', 'action': 'follow_up_text'})['text']
+        self.assertIn('Data Engineer', text); self.assertIn('Acme', text)
+        self.state.track({'id': 'gh:9', 'action': 'followed_up'})
+        self.assertEqual(0, self.state.snapshot()['tracker']['follow_ups'])
+
+    def test_stages_feed_the_numbers(self):
+        self.applied_job(8)
+        self.state.track({'id': 'gh:9', 'stage': 'interview'})
+        tracker = self.state.snapshot()['tracker']
+        self.assertEqual((1, 1, 1, 100, 0), (tracker['applied'], tracker['answered'], tracker['interviews'],
+                                             tracker['reply_rate'], tracker['follow_ups']))
+        with self.assertRaises(ValueError):
+            self.state.track({'id': 'gh:9', 'stage': 'hired-by-magic'})
+
+    def test_interview_prep_uses_only_verified_stories(self):
+        profile = {'cover_letter_stories': [{'id': 'pipe', 'keywords': ['dbt'], 'body': 'My pipe project runs dbt with 44 tests.'}]}
+        job = {'title': 'Data Engineer', 'company': 'Acme', 'description': 'dbt pipelines'}
+        brain = unittest.mock.Mock(online=True)
+        brain._posting.return_value = ''
+        brain.generate_json.return_value = {'questions': [
+            {'question': 'How do you test dbt models?', 'story_id': 'pipe', 'angle': 'Mention the 44 tests.'},
+            {'question': 'Tell me about Spark.', 'story_id': 'pipe', 'angle': 'You ran Spark on 900 nodes.'},
+            {'question': 'Invented story?', 'story_id': 'nope', 'angle': ''}]}
+        prep = app.interview_prep(job, profile, brain)
+        self.assertEqual(2, len(prep))                                  # unknown story dropped
+        self.assertEqual('Mention the 44 tests.', prep[0]['angle'])
+        self.assertEqual('', prep[1]['angle'])                          # invented hint removed, question kept
+        self.assertEqual('My pipe project runs dbt with 44 tests.', prep[0]['story'])
+        self.assertEqual(4, len(app.interview_prep(job, profile, None)))   # works without AI too

@@ -92,9 +92,19 @@ def _set(cfg, key, value):
     node[parts[-1]] = value
 
 
+RETRY_BOARD_AFTER = 24 * 3600
+
+
 def apply_overrides(cfg, conn):
     """Layer user-approved adjustments over config.yaml (which stays untouched)."""
     ensure(conn)
+    # A job board switched off because it was blocking gets another chance after a day;
+    # the usual cooldown still protects it if the block is still there.
+    back = conn.execute('''DELETE FROM supervisor_overrides WHERE key LIKE 'boards.%' AND value='false'
+                           AND reason LIKE '%blocked%' AND applied_at<?''', (time.time() - RETRY_BOARD_AFTER,)).rowcount
+    if back:
+        conn.commit()
+        log.info('Switched %d blocked job board(s) back on to try again', back)
     for row in conn.execute('SELECT key,value FROM supervisor_overrides'):
         try:
             _set(cfg, row[0], _validate(row[0], json.loads(row[1])))

@@ -81,6 +81,13 @@ def jobs_needing_stories(conn, min_score, limit):
         AND applied=0 AND board!='sample' ORDER BY score DESC, first_seen DESC LIMIT ?''', (min_score, limit))]
 
 
+def title_only_jobs(conn, min_score, limit, days=14):
+    """Recent LinkedIn matches scored without a description: worth reading properly once LinkedIn allows."""
+    return [dict(r) for r in conn.execute('''SELECT * FROM jobs WHERE scoring_method='title_only' AND board='linkedin'
+        AND score>=? AND applied=0 AND first_seen>? ORDER BY score DESC, first_seen DESC LIMIT ?''',
+        (min_score, time.time() - days * 86400, max(0, limit)))]
+
+
 def jobs_needing_flourish(conn, min_score, limit):
     return [dict(r) for r in conn.execute('''SELECT * FROM jobs WHERE (score>=? OR added_by_user=1) AND flourish IS NULL
         AND applied=0 AND board!='sample' ORDER BY score DESC, first_seen DESC LIMIT ?''', (min_score, limit))]

@@ -288,3 +288,20 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TitleOnlyRereadTests(PipelineTests):
+    def test_title_only_matches_are_read_again_when_linkedin_answers(self):
+        self.connection.execute(
+            "INSERT INTO jobs (id,board,title,company,location,url,description,score,score_reason,scoring_method,first_seen)"
+            " VALUES ('linkedin:77','linkedin','Data Engineer','Acme','Remote - United States','https://www.linkedin.com/jobs/view/77/',"
+            "'',80,'title only','title_only',?)", (agent.time.time(),))
+        self.connection.commit()
+        with patch.object(agent, 'collect_jobs', return_value=self.source_success([])), \
+             patch.object(agent.linkedin, 'fetch_description', return_value='Fully remote role. Python SQL ETL') as fetch, \
+             patch.object(agent, 'Brain', return_value=self.fake_brain()):
+            agent.pipeline(copy.deepcopy(self.cfg), self.profile, self.connection)
+        row = self.connection.execute("SELECT description, scoring_method FROM jobs WHERE id='linkedin:77'").fetchone()
+        self.assertEqual(1, fetch.call_count)
+        self.assertIn('Python SQL ETL', row[0])
+        self.assertNotEqual('title_only', row[1])
