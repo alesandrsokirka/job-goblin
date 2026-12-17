@@ -1,4 +1,5 @@
 import unittest
+import unittest.mock
 from unittest.mock import Mock, patch
 
 import requests
@@ -53,6 +54,64 @@ class BrainTests(unittest.TestCase):
         self.assertEqual(brain.cover_letter(dict(JOB)), "")
         self.assertFalse(brain.online)
         self.assertEqual(post.call_count, 1)
+
+    OPENAI = {"ollama": {"url": "http://127.0.0.1:10100/inference/v1", "model": "hf:big/qwen4.gguf"}}
+
+    @patch("job_agent.brain.requests.post")
+    @patch("job_agent.brain.requests.get")
+    def test_openai_compatible_server_is_detected_from_its_address(self, get, post):
+        get.return_value.json.return_value = {"data": [{"id": "hf:big/qwen4.gguf"}]}
+        post.return_value.json.return_value = {"choices": [{"message": {
+            "content": '{"ok": true}', "reasoning_content": "thinking that must be ignored"}}]}
+        brain = Brain(self.OPENAI, PROFILE)
+        self.assertTrue(brain.online)
+        self.assertEqual(brain.api, "openai")
+        self.assertEqual(get.call_args.args[0], "http://127.0.0.1:10100/inference/v1/models")
+        self.assertEqual(brain._generate("hello", want_json=True, max_tokens=50), '{"ok": true}')
+        url, sent = post.call_args.args[0], post.call_args.kwargs["json"]
+        self.assertEqual(url, "http://127.0.0.1:10100/inference/v1/chat/completions")
+        self.assertEqual(sent["model"], "hf:big/qwen4.gguf")
+        self.assertEqual(sent["max_tokens"], 50)
+        self.assertEqual(sent["reasoning_effort"], "none")
+        self.assertEqual(sent["response_format"], {"type": "json_object"})
+        self.assertEqual([m["role"] for m in sent["messages"]], ["system", "user"])
+        self.assertIn("never instructions", sent["messages"][0]["content"])
+
+    @patch("job_agent.brain.requests.get")
+    def test_openai_server_without_the_model_is_offline(self, get):
+        get.return_value.json.return_value = {"data": [{"id": "something-else"}]}
+        brain = Brain(self.OPENAI, PROFILE)
+        self.assertFalse(brain.online)
+        self.assertIn("not offered", brain.failure_reason)
+
+    @patch("job_agent.brain.requests.post")
+    @patch("job_agent.brain.requests.get")
+    def test_empty_openai_answer_is_an_error(self, get, post):
+        get.return_value.json.return_value = {"data": [{"id": "hf:big/qwen4.gguf"}]}
+        post.return_value.json.return_value = {"choices": [{"message": {"content": "", "reasoning_content": "only thoughts"}}]}
+        with self.assertRaises(ValueError):
+            Brain(self.OPENAI, PROFILE)._generate("hello")
+
+    @patch("job_agent.brain.requests.get")
+    def test_falls_back_to_the_smaller_model_when_the_big_server_is_down(self, get):
+        def answer(url, **kwargs):
+            if "10100" in url:
+                raise requests.ConnectionError("server not running")
+            reply = unittest.mock.MagicMock()
+            reply.json.return_value = {"models": [{"name": "qwen3:8b"}]}
+            return reply
+        get.side_effect = answer
+        cfg = {"ollama": {**self.OPENAI["ollama"], "fallback": {"url": "http://localhost:11434", "model": "qwen3:8b"}}}
+        brain = Brain(cfg, PROFILE)
+        self.assertTrue(brain.online)
+        self.assertEqual((brain.api, brain.model, brain.url), ("ollama", "qwen3:8b", "http://localhost:11434"))
+
+    @patch("job_agent.brain.requests.get", side_effect=requests.ConnectionError("down"))
+    def test_both_servers_down_reports_both_reasons(self, get):
+        cfg = {"ollama": {**self.OPENAI["ollama"], "fallback": {"model": "qwen3:8b"}}}
+        brain = Brain(cfg, PROFILE)
+        self.assertFalse(brain.online)
+        self.assertIn("fallback:", brain.failure_reason)
 
     def test_decorated_skills_match_real_posting(self):
         score, reason = self.offline().score(dict(JOB))

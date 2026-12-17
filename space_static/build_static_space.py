@@ -220,6 +220,10 @@ def main() -> None:
     icon_src = JOB_AGENT_ROOT / "web" / "icon.png"
     if icon_src.exists():
         shutil.copy2(icon_src, SPACE_STATIC_DIR / "icon.png")
+    # the demo page wears the app's own stylesheet, so it never drifts from the real screen
+    style_src = JOB_AGENT_ROOT / "web" / "style.css"
+    if style_src.exists():
+        shutil.copy2(style_src, SPACE_STATIC_DIR / "style.css")
 
     print(
         f"Built Job Goblin static data: {len(public_jobs)} remote jobs "

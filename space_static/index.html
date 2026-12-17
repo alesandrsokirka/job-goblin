@@ -1,386 +1,83 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Job Goblin · Remote Data &amp; Analytics Job Explorer</title>
-  <link rel="icon" href="icon.png" />
-  <style>
-    :root {
-      --bg: #0b1120;
-      --surface: #131c31;
-      --surface-2: #0f172a;
-      --border: #24324d;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #34d399;
-      --blue: #38bdf8;
-      --amber: #fbbf24;
-      --red: #f87171;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-    }
-    .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 18px 52px; }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 16px;
-      margin-bottom: 18px;
-    }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand img { width: 42px; height: 42px; border-radius: 10px; }
-    h1 { margin: 0; font-size: 1.55rem; letter-spacing: -0.02em; }
-    .sub { margin: 2px 0 0; color: var(--muted); font-size: 0.92rem; }
-    .pill-note {
-      background: rgba(52, 211, 153, 0.1);
-      border: 1px solid rgba(52, 211, 153, 0.35);
-      color: #a7f3d0;
-      border-radius: 999px;
-      padding: 6px 14px;
-      font-size: 0.84rem;
-      font-weight: 600;
-    }
-    .banner {
-      background: #172554;
-      border: 1px solid #1d4ed8;
-      color: #dbeafe;
-      border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 0.9rem;
-      margin-bottom: 18px;
-    }
-    .kpis {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 12px;
-      margin-bottom: 18px;
-    }
-    .kpi {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px 16px;
-    }
-    .kpi span { display: block; color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
-    .kpi strong { display: block; font-size: 1.65rem; margin-top: 2px; font-variant-numeric: tabular-nums; }
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
-      margin-bottom: 16px;
-    }
-    input, select {
-      background: var(--surface-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 11px;
-      font-size: 0.9rem;
-    }
-    input[type="search"] { flex: 1; min-width: 220px; }
-    .workspace {
-      display: grid;
-      grid-template-columns: minmax(310px, 430px) 1fr;
-      gap: 16px;
-      align-items: start;
-    }
-    @media (max-width: 860px) { .workspace { grid-template-columns: 1fr; } }
-    .list {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      max-height: 640px;
-      overflow-y: auto;
-    }
-    .job-item {
-      width: 100%;
-      text-align: left;
-      background: transparent;
-      color: var(--text);
-      border: 0;
-      border-bottom: 1px solid var(--border);
-      padding: 12px 14px;
-      cursor: pointer;
-      display: block;
-    }
-    .job-item:hover, .job-item.active { background: rgba(56, 189, 248, 0.1); }
-    .job-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .job-title { font-weight: 700; font-size: 0.95rem; }
-    .score-pill {
-      font-size: 0.76rem;
-      font-weight: 700;
-      padding: 2px 8px;
-      border-radius: 999px;
-      white-space: nowrap;
-    }
-    .s-hi { background: rgba(52, 211, 153, 0.18); color: var(--accent); }
-    .s-mid { background: rgba(56, 189, 248, 0.18); color: var(--blue); }
-    .s-q { background: rgba(148, 163, 184, 0.18); color: var(--muted); }
-    .job-meta { color: var(--muted); font-size: 0.82rem; margin-top: 3px; }
-    .detail {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 20px;
-      min-height: 360px;
-    }
-    .btn-primary {
-      display: inline-block;
-      background: var(--accent);
-      color: #052e16;
-      font-weight: 700;
-      padding: 9px 16px;
-      border-radius: 8px;
-      text-decoration: none;
-      font-size: 0.92rem;
-    }
-    .btn-primary:hover { filter: brightness(1.06); }
-    .tag {
-      display: inline-block;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 3px 9px;
-      font-size: 0.8rem;
-      color: var(--muted);
-      margin: 0 6px 6px 0;
-    }
-    .health {
-      margin-top: 20px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px 18px;
-    }
-    .health-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 10px;
-      margin-top: 10px;
-      font-size: 0.88rem;
-    }
-    .h-box {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-    }
-    .ok { color: var(--accent); font-weight: 700; }
-    .warn { color: var(--red); font-weight: 700; }
-    footer { margin-top: 24px; color: var(--muted); font-size: 0.84rem; }
-  </style>
-</head>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Job Goblin · picky AI job hunter (live demo)</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css">
+<style>
+/* demo-only additions; everything else is the app's own style.css */
+.demo-banner{margin:18px 0 0;padding:12px 16px;border-radius:11px;background:var(--teal-dark);color:#fff;font-size:.82rem;line-height:1.6;display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.demo-banner span{flex:1;min-width:260px}
+.demo-banner a{color:var(--lime);font-weight:650;white-space:nowrap}
+.sidebar-bottom a{color:var(--teal)}
+.locked{border:1px dashed #b8d0c9;border-radius:10px;background:#fbfdfc;padding:18px 20px;font-size:.85rem;line-height:1.7;color:#465a5d}
+.locked ul{margin:10px 0 0;padding-left:20px}
+.locked li{margin:4px 0}
+.detail-actions a.primary{flex:1;min-width:160px;text-align:center;border-radius:9px;padding:9px 14px;font-weight:600;font-size:.8rem;border:1px solid var(--teal)}
+.detail-actions a.primary:hover{background:var(--teal-dark)}
+.mode-pills button{cursor:default}
+</style></head>
 <body>
-  <div class="wrap">
-    <header>
-      <div class="brand">
-        <img src="icon.png" alt="Job Goblin icon" onerror="this.style.display='none'" />
-        <div>
-          <h1>Job Goblin — Remote Data &amp; Analytics Feed</h1>
-          <p class="sub" id="updatedSub">Loading live ATS snapshot…</p>
-        </div>
-      </div>
-      <span class="pill-note" id="modeBadge">100% Remote (US)</span>
-    </header>
-
-    <div class="banner">
-      <strong>Privacy &amp; Architecture:</strong> This Hugging Face Static Space showcases verified remote Data/Analytics openings from public ATS boards (<strong>Greenhouse, Ashby, Lever</strong>) and open feeds (<strong>Remotive, Himalayas, Jobicy</strong>).
-      Resumes, local Ollama scoring, and personalized cover notes run exclusively on the user's PC — no personal data is uploaded here.
-    </div>
-
-    <div class="kpis">
-      <div class="kpi"><span>Fresh Remote Openings</span><strong id="kTotal">--</strong></div>
-      <div class="kpi"><span>Scored Fit (&ge; 55)</span><strong id="kMatched">--</strong></div>
-      <div class="kpi"><span>Queued for Local AI</span><strong id="kQueued">--</strong></div>
-      <div class="kpi"><span>Listings With Pay Range</span><strong id="kPay">--</strong></div>
-    </div>
-
-    <div class="controls">
-      <input id="q" type="search" placeholder="Search role, company, or keywords…" aria-label="Search roles" />
-      <select id="boardFilter" aria-label="Filter by source"><option value="all">All sources</option></select>
-      <select id="scoreFilter" aria-label="Minimum score">
-        <option value="any">Any status (incl. queued)</option>
-        <option value="55">Score &ge; 55</option>
-        <option value="70">Score &ge; 70</option>
-        <option value="85">Score &ge; 85</option>
-      </select>
-      <select id="sortBy" aria-label="Sort jobs">
-        <option value="score">Best AI match</option>
-        <option value="recent">Newest discovered</option>
-        <option value="pay">Highest pay</option>
-        <option value="company">Company A–Z</option>
-      </select>
-    </div>
-
-    <div class="workspace">
-      <div class="list" id="jobList"></div>
-      <section class="detail" id="detailPane">
-        <p style="color:var(--muted);">Select a role on the left to inspect its details and open the direct employer application link.</p>
-      </section>
-    </div>
-
-    <section class="health">
-      <strong>Source Health (Last Collection Snapshot)</strong>
-      <div class="health-grid" id="healthGrid"></div>
-    </section>
-
-    <footer>
-      Job links point directly to public employer ATS pages and remote-job APIs. Aggregators that block automated scraping (LinkedIn/Indeed) are never bypassed.
-    </footer>
-  </div>
-
-  <script>
-    let DATA = null;
-    let filtered = [];
-    let selectedId = null;
-
-    function scoreClass(s) {
-      if (s === null) return ["s-q", "Queued"];
-      if (s >= 75) return ["s-hi", `Score ${s}`];
-      return ["s-mid", `Score ${s}`];
-    }
-
-    function escapeHtml(s) {
-      return String(s || "").replace(/[&<>"']/g, c => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
-      }[c]));
-    }
-
-    function renderDetail(job) {
-      const pane = document.getElementById("detailPane");
-      if (!job) {
-        pane.innerHTML = `<p style="color:var(--muted);">No roles match the current filters.</p>`;
-        return;
-      }
-      const [cls, lbl] = scoreClass(job.score);
-      pane.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
-          <div>
-            <div style="color:var(--muted); font-size:0.9rem; font-weight:600;">${escapeHtml(job.company)}</div>
-            <h2 style="margin:2px 0 10px; font-size:1.35rem;">${escapeHtml(job.title)}</h2>
-          </div>
-          <span class="score-pill ${cls}" style="font-size:0.85rem; padding:4px 12px;">${lbl}</span>
-        </div>
-        <div style="margin-bottom:12px;">
-          <span class="tag">Source: ${escapeHtml(job.board)}</span>
-          <span class="tag">${escapeHtml(job.location)}</span>
-          ${job.pay_label ? `<span class="tag">Pay: ${escapeHtml(job.pay_label)}</span>` : ""}
-          ${job.posted ? `<span class="tag">${escapeHtml(job.posted)}</span>` : `<span class="tag">Seen ${escapeHtml(job.first_seen)}</span>`}
-        </div>
-        <p style="background:var(--surface-2); border:1px solid var(--border); border-radius:8px; padding:12px; font-size:0.92rem;">
-          <strong>Fit summary:</strong> ${escapeHtml(job.score_reason)}
-        </p>
-        <p style="color:#cbd5e1; font-size:0.92rem;">${escapeHtml(job.snippet)}</p>
-        <div style="margin-top:18px;">
-          <a class="btn-primary" href="${escapeHtml(job.url)}" target="_blank" rel="noopener">Open Employer Posting &rarr;</a>
-        </div>
-      `;
-    }
-
-    function renderList() {
-      const list = document.getElementById("jobList");
-      if (!filtered.length) {
-        list.innerHTML = `<div style="padding:18px; color:var(--muted);">No roles match your filters.</div>`;
-        renderDetail(null);
-        return;
-      }
-      if (!selectedId || !filtered.some(j => j.id === selectedId)) {
-        selectedId = filtered[0].id;
-      }
-      list.innerHTML = filtered.map(j => {
-        const [cls, lbl] = scoreClass(j.score);
-        const active = j.id === selectedId ? " active" : "";
-        return `
-          <button type="button" class="job-item${active}" data-id="${escapeHtml(j.id)}">
-            <div class="job-top">
-              <span class="job-title">${escapeHtml(j.title)}</span>
-              <span class="score-pill ${cls}">${lbl}</span>
-            </div>
-            <div class="job-meta">${escapeHtml(j.company)} &middot; ${escapeHtml(j.board)}${j.pay_label ? " &middot; " + escapeHtml(j.pay_label) : ""}</div>
-          </button>
-        `;
-      }).join("");
-      list.querySelectorAll(".job-item").forEach(btn => {
-        btn.addEventListener("click", () => {
-          selectedId = btn.getAttribute("data-id");
-          renderList();
-        });
-      });
-      renderDetail(filtered.find(j => j.id === selectedId));
-    }
-
-    function applyFilters() {
-      const q = document.getElementById("q").value.trim().toLowerCase();
-      const b = document.getElementById("boardFilter").value;
-      const minS = document.getElementById("scoreFilter").value;
-      const sortBy = document.getElementById("sortBy").value;
-
-      filtered = DATA.jobs.filter(j => {
-        if (b !== "all" && j.board !== b) return false;
-        if (minS !== "any" && (j.score === null || j.score < Number(minS))) return false;
-        if (q && !(j.title + " " + j.company + " " + j.snippet).toLowerCase().includes(q)) return false;
-        return true;
-      });
-
-      filtered.sort((a, b) => {
-        if (sortBy === "recent") return (b.first_seen_ts - a.first_seen_ts) || ((b.score ?? -1) - (a.score ?? -1));
-        if (sortBy === "pay") return ((b.pay_max ?? 0) - (a.pay_max ?? 0)) || ((b.score ?? -1) - (a.score ?? -1));
-        if (sortBy === "company") return a.company.localeCompare(b.company);
-        return ((b.score ?? -1) - (a.score ?? -1)) || (b.first_seen_ts - a.first_seen_ts);
-      });
-      renderList();
-    }
-
-    fetch("data.json").then(r => r.json()).then(json => {
-      DATA = json;
-      const dt = new Date(DATA.generated_at_utc).toLocaleString();
-      document.getElementById("updatedSub").textContent =
-        `Snapshot ${dt} · Window: last ${DATA.fresh_window_days} days`;
-      document.getElementById("kTotal").textContent = DATA.summary.total_public_remote;
-      document.getElementById("kMatched").textContent = DATA.summary.scored_matches_55_plus;
-      document.getElementById("kQueued").textContent = DATA.summary.queued_unscored;
-      document.getElementById("kPay").textContent = DATA.summary.with_listed_pay;
-
-      const bf = document.getElementById("boardFilter");
-      Object.entries(DATA.summary.board_counts).forEach(([name, cnt]) => {
-        const opt = document.createElement("option");
-        opt.value = name;
-        opt.textContent = `${name} (${cnt})`;
-        bf.appendChild(opt);
-      });
-
-      const sh = DATA.source_health;
-      const cards = [
-        `<div class="h-box"><div class="ok">Public ATS Catalog (${sh.catalog_size} boards)</div><div>Checked: ${sh.ats_checked}, OK: ${sh.ats_ok}, Matching roles: ${sh.ats_with_hits}</div></div>`
-      ];
-      (sh.feeds || []).forEach(f => {
-        cards.push(`<div class="h-box"><div class="${f.status === "success" ? "ok" : "warn"}">${escapeHtml(f.name)}</div><div>Status: ${escapeHtml(f.status)}, Collected: ${f.count}</div></div>`);
-      });
-      (sh.blocked || []).forEach(bl => {
-        cards.push(`<div class="h-box"><div class="warn">${escapeHtml(bl.name)}</div><div>${escapeHtml(bl.note)}</div></div>`);
-      });
-      document.getElementById("healthGrid").innerHTML = cards.join("");
-
-      ["q", "boardFilter", "scoreFilter", "sortBy"].forEach(id => {
-        document.getElementById(id).addEventListener("input", applyFilters);
-        document.getElementById(id).addEventListener("change", applyFilters);
-      });
-      applyFilters();
-    });
-  </script>
-</body>
-</html>
+<aside class="sidebar"><a class="brand" href="./" aria-label="Job Goblin home"><img class="brand-logo" src="icon.png" alt=""><span>job goblin<small>PICKY AI JOB HUNTER</small></span></a><div class="nav-label">WORKSPACE</div><nav aria-label="Job queues"><button class="nav active" data-view="new"><span>◫ &nbsp; Discover</span><b id="count-new">0</b></button><button class="nav" data-view="saved"><span>☆ &nbsp; Saved</span><b id="count-saved">0</b></button><button class="nav" data-view="applying"><span>◷ &nbsp; In progress</span><b id="count-applying">0</b></button><button class="nav" data-view="applied"><span>✓ &nbsp; Applied</span><b id="count-applied">0</b></button><button class="nav" data-view="dismissed"><span>⊘ &nbsp; Dismissed</span><b id="count-dismissed">0</b></button></nav>
+<div class="agent-card"><div class="agent-orb">✦</div><strong>Your agent. Your PC.</strong><p>Roles that fit. Real experience.<br>A little personality.</p><span class="local-badge">LOCAL & PRIVATE</span></div>
+<div class="sidebar-bottom"><a href="https://github.com/alesandrsokirka/job-goblin" target="_blank" rel="noopener">Get the app on GitHub ↗</a><a href="https://github.com/alesandrsokirka/job-goblin#readme" target="_blank" rel="noopener">How it works ↗</a><div class="person"><div class="avatar">JG</div><span>Demo visitor<small>Nothing you click here is saved</small></span></div></div></aside>
+<main><header class="topbar"><span>YOUR NEXT CHAPTER</span><div class="top-actions"><div class="mode-pills" role="group" aria-label="Work arrangements shown"><span>Looking for</span><button type="button" class="on" tabindex="-1">Remote</button><button type="button" tabindex="-1">Hybrid</button><button type="button" tabindex="-1">On-site</button></div><span class="remote-pill">Live demo · public postings</span></div></header>
+<div class="demo-banner"><span>This is a read-only demo of the Job Goblin screen with real public job postings. In the real app, a local AI on your own computer reads your résumé, writes each cover note, fills in application forms and tracks replies. None of that personal data is published here.</span><a href="https://github.com/alesandrsokirka/job-goblin" target="_blank" rel="noopener">Get the app ↗</a></div>
+<section class="welcome"><div><div class="eyebrow" id="today"></div><h1>Good work starts<br>with a good match<span>.</span></h1><p>Your agent finds the roles. You make the next move.</p></div><div class="welcome-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="spark">✦</div><div class="floating-tag tag-one">Python + SQL</div><div class="floating-tag tag-two">100% remote</div></div></section>
+<section class="metrics" aria-label="Job activity"><div><span>THE SHORTLIST</span><strong id="metric-matches">0</strong><small>matches to explore</small></div><div><span>PAY LISTED</span><strong id="metric-pay">0</strong><small>roles that state a salary</small></div><div><span>EMPLOYER BOARDS</span><strong id="metric-boards">0</strong><small>company job boards checked</small></div><div class="search-metric"><span>LAST SEARCH</span><div class="search-line"><i></i><strong id="run-label">…</strong></div><small id="run-subtitle"></small></div></section>
+<section class="workspace"><div class="queue"><div class="section-heading"><h2 id="queue-title">Your discoveries</h2><span id="queue-count">0 roles</span></div><div class="filters"><input id="filter" type="search" aria-label="Search jobs" placeholder="Search roles or companies…"><select id="sort" aria-label="Sort jobs"><option value="score">Best match</option><option value="recent">Newest found</option><option value="company">Company A–Z</option><option value="pay">Highest pay</option></select></div><div class="filters pay-filters"><select id="pay-min" aria-label="Minimum pay"><option value="0">Any pay</option><option value="75000">$75k+ a year</option><option value="100000">$100k+ a year</option><option value="125000">$125k+ a year</option><option value="150000">$150k+ a year</option></select><label class="pay-only"><input type="checkbox" id="pay-only"> Only jobs that list pay</label></div><div id="job-list" class="job-list" aria-live="polite"></div></div><section id="detail" class="detail" aria-label="Selected job"></section></section>
+<section class="source-panel"><button id="source-toggle" aria-expanded="false">Source health <span id="source-summary">Checking…</span><span class="chevron">⌄</span></button><div id="source-body" hidden></div></section>
+<footer id="footer"></footer>
+</main><div id="toast" role="status"></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const labels={new:'Your discoveries',saved:'Saved for later',applying:'In progress',applied:'Applied',dismissed:'Dismissed'};
+const boardNames={linkedin:'LinkedIn',greenhouse:'Greenhouse',lever:'Lever',ashby:'Ashby',himalayas:'Himalayas',remotive:'Remotive',jobicy:'Jobicy',indeed:'Indeed'};
+let data=null,view='new',selected=null,detailTab='job',toastTimer;
+const status={};   // kept in this tab only; a reload clears it
+const stateOf=j=>status[j.id]||'new';
+function toast(text){const t=$('toast');t.textContent=text;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3200)}
+function age(ts){const days=Math.floor((Date.now()/1000-ts)/86400);return days<=0?'Found today':days===1?'Found yesterday':`Found ${days} days ago`}
+function safeUrl(u){try{const p=new URL(u);return p.protocol==='https:'?p.href:''}catch(e){return ''}}
+function visibleJobs(){
+  const q=$('filter').value.trim().toLowerCase(),min=+$('pay-min').value,payOnly=$('pay-only').checked,sort=$('sort').value;
+  const jobs=data.jobs.filter(j=>stateOf(j)===view&&(!q||(j.title+' '+j.company).toLowerCase().includes(q))&&(!payOnly||j.pay_min!=null)&&(!min||(j.pay_max??j.pay_min??0)>=min));
+  const by={score:(a,b)=>(b.score??-1)-(a.score??-1),recent:(a,b)=>b.first_seen_ts-a.first_seen_ts,company:(a,b)=>a.company.localeCompare(b.company),pay:(a,b)=>(b.pay_max??b.pay_min??0)-(a.pay_max??a.pay_min??0)};
+  return jobs.sort(by[sort]);
+}
+function card(j){return `<button class="job-card ${j.id===selected?'selected':''}" data-id="${esc(j.id)}" aria-pressed="${j.id===selected}"><div class="card-top"><span class="company-logo">${esc(j.company.slice(0,1))}</span><span class="company">${esc(j.company)}</span><span class="fit">${j.score==null?'Scoring…':j.score+'% fit'}</span></div><h3>${esc(j.title)}</h3><div class="card-meta">◎ ${esc(j.location)}${j.pay_label?` · <span class="pay">${esc(j.pay_label)}</span>`:''}</div><div class="card-bottom"><span>${age(j.first_seen_ts)}</span><span class="ready">${['greenhouse','lever','ashby'].includes(j.board)?'↗ Direct · ':''}${esc(boardNames[j.board]||j.board)}</span></div></button>`}
+function renderCounts(){for(const key of Object.keys(labels))$('count-'+key).textContent=data.jobs.filter(j=>stateOf(j)===key).length}
+function renderList(){
+  const jobs=visibleJobs();
+  if(!jobs.some(j=>j.id===selected))selected=jobs[0]?.id??null;
+  $('queue-title').textContent=labels[view];$('queue-count').textContent=`${jobs.length} role${jobs.length===1?'':'s'}`;
+  const list=$('job-list'),scroll=list.scrollTop;
+  list.innerHTML=jobs.map(card).join('')||`<div class="empty"><div>◫</div><h2>Nothing here yet.</h2><p>${view==='new'?'No roles match these filters.':view==='applying'||view==='applied'?'In the real app, jobs move here as you apply: the form is filled for you, you press Submit, and the goblin marks it applied.':'Use Save or Dismiss on a job to move it here. This demo forgets it when you reload.'}</p></div>`;
+  list.scrollTop=scroll;
+  list.querySelectorAll('[data-id]').forEach(el=>el.onclick=()=>{selected=el.dataset.id;renderList()});
+  renderCounts();renderDetail();
+}
+function renderDetail(){
+  const j=data.jobs.find(x=>x.id===selected);
+  if(!j){$('detail').innerHTML='<div class="empty"><div>✦</div><h2>A little less searching.<br>A little more possibility.</h2><p>Select a role to see why it matches.</p></div>';return}
+  const st=stateOf(j),url=safeUrl(j.url),direct=['greenhouse','lever','ashby'].includes(j.board);
+  $('detail').innerHTML=`<div class="detail-head"><div class="detail-company"><div class="company-logo">${esc(j.company.slice(0,1))}</div><span>${esc(j.company)}<small>${esc(boardNames[j.board]||j.board)} · ${age(j.first_seen_ts)}</small></span></div><h2>${esc(j.title)}</h2><div class="tags"><span class="tag">◎ ${esc(j.location)}</span><span class="tag">${j.score==null?'Scoring…':j.score+'% estimated fit'}</span>${j.pay_label?`<span class="tag pay">${esc(j.pay_label)}</span>`:''}${(j.score_reason||'').startsWith('Scored from title')?'<span class="tag mode" title="LinkedIn did not share the description; scored from title, company and location">Title only</span>':''}<span class="tag mode">Remote</span>${direct?'<span class="tag direct" title="Read from the employer’s own job board">Direct on employer site</span>':''}<span class="tag">${st==='new'?'New match':esc(st)}</span></div><div class="detail-actions">${url?`<a class="primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open the posting ↗</a>`:''}<button id="save-job">${st==='saved'?'★ Saved':'☆ Save'}</button><button id="dismiss">${st==='dismissed'?'Restore':'Dismiss'}</button></div></div><div class="tab-bar"><button class="${detailTab==='job'?'active':''}" id="tab-job">Role & fit</button><button class="${detailTab==='note'?'active':''}" id="tab-note">Your introduction</button></div><div class="detail-body">${detailTab==='job'?`<div class="fit-reason"><strong>Why this role surfaced</strong><br>${esc(j.score_reason||'Not scored yet.')}<br><small>Estimated match by a local AI model, not a hiring prediction.</small></div><div class="description">${esc(j.snippet)}${j.posted?'\n\n'+esc(j.posted):''}</div>`:`<div class="note-label"><strong>A human story. An AI introduction.</strong><span>✦ Written on your PC</span></div><div class="locked">Cover notes are personal, so this demo does not show one. In the app, this tab holds a note for <b>${esc(j.title)}</b> at <b>${esc(j.company)}</b>:<ul><li>It leads with the project from your résumé that fits this role best, then lists the rest.</li><li>The local AI may joke about your facts, but every line is checked against the résumé and rejected if it adds anything.</li><li>You can edit it, switch the tone, and save it as PDF or Word.</li><li><b>Apply</b> opens the employer’s form and fills it in. You review it and press Submit yourself.</li><li>Afterwards the app tracks the stage, reminds you to follow up after a week, and prepares likely interview questions.</li></ul></div>`}</div>`;
+  $('tab-job').onclick=()=>{detailTab='job';renderDetail()};$('tab-note').onclick=()=>{detailTab='note';renderDetail()};
+  $('save-job').onclick=()=>{status[j.id]=st==='saved'?'new':'saved';toast(st==='saved'?'Moved back to Discover.':'Saved (in this demo, until you reload).');renderList()};
+  $('dismiss').onclick=()=>{status[j.id]=st==='dismissed'?'new':'dismissed';toast(st==='dismissed'?'Restored.':'Dismissed (in this demo, until you reload).');renderList()};
+}
+function renderSummary(){
+  const h=data.source_health,s=data.summary;
+  $('today').textContent=new Date().toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'});
+  $('metric-matches').textContent=s.total_public_remote;$('metric-pay').textContent=s.with_listed_pay;$('metric-boards').textContent=h.ats_checked;
+  const finished=new Date(h.finished_at);
+  $('run-label').textContent=finished.toLocaleDateString('en-US',{month:'short',day:'numeric'})+', '+finished.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
+  $('run-subtitle').textContent=`${h.collected} postings read, ${h.new_jobs} new`;
+  const rows=[['Employer job boards (Greenhouse, Lever, Ashby)',`${h.ats_ok} of ${h.ats_checked} answered, ${h.ats_with_hits} had matching roles`],...h.feeds.map(f=>[f.name,f.status==='success'?`OK, ${f.count} matching`:f.status])];
+  $('source-summary').textContent=h.blocked.length?`${h.blocked.length} source limited, the rest healthy`:'All sources healthy';
+  $('source-body').innerHTML=rows.map(r=>`<div class="source-row"><span>${esc(r[0])}</span><span>${esc(r[1])}</span></div>`).join('')+h.blocked.map(b=>`<div class="source-error">${esc(b.name)}: ${esc(b.note)}</div>`).join('')+'<div class="source-foot">When a board refuses automated reading, the app stops and says so. It does not use proxies, logins or CAPTCHA solving to get around a block.</div>';
+  $('footer').textContent=`Snapshot built ${new Date(data.generated_at_utc).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})} from public postings found in the last ${data.fresh_window_days} days. Postings belong to their employers and may have closed.`;
+}
+document.querySelectorAll('.nav').forEach(n=>n.onclick=()=>{view=n.dataset.view;document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x===n));renderList()});
+['filter','sort','pay-min','pay-only'].forEach(id=>$(id).addEventListener('input',renderList));
+$('source-toggle').onclick=()=>{const body=$('source-body'),open=body.hidden;body.hidden=!open;$('source-toggle').setAttribute('aria-expanded',String(open))};
+fetch('data.json').then(r=>r.json()).then(d=>{data=d;renderSummary();renderList()}).catch(()=>{$('detail').innerHTML='<div class="empty"><div>✦</div><h2>Could not load the job list.</h2><p>Please reload the page.</p></div>'});
+</script>
+</body></html>

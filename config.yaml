@@ -70,10 +70,18 @@ blacklist_keywords:
   - "internship"
   - "unpaid"
 
+# The local AI. Two kinds of server work:
+#   Ollama (default):                url http://localhost:11434, model like "qwen3:8b"
+#   OpenAI-compatible (Magnitude,    url ending in /v1, model = the id that server lists
+#   LM Studio, llama.cpp):
+# If the main server is not running, the app uses `fallback` instead of going without AI.
 ollama:
-  url: "http://localhost:11434"
-  model: "qwen3:8b"
-  timeout: 120
+  url: "http://127.0.0.1:10100/inference/v1"
+  model: "hf:magnitudedev/Qwen4-35B-A3B-GGUF/NVFP4/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf"
+  fallback:
+    url: "http://localhost:11434"
+    model: "qwen3:8b"
+  timeout: 300   # a large model can take minutes to load the first time
   score_tokens: 512
   letter_tokens: 800
 

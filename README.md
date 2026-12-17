@@ -92,6 +92,8 @@ Double-click **run-now.cmd** for an interactive manual run.
 
 If an Ollama request fails, the agent stops making model requests for that run instead of repeating long timeouts. Full LinkedIn descriptions that cannot be fetched remain queued for a later run, rather than receiving permanent low scores from a title alone. Jobs with confirmed HTTP 404/410 descriptions are marked unavailable.
 
+The model does not have to live in Ollama. Point `ollama.url` in `config.yaml` at any OpenAI-compatible local server (Magnitude, LM Studio, llama.cpp: an address ending in `/v1`) and set `ollama.model` to the id that server lists. Add `ollama.fallback` with a second `url` and `model` and the app uses it whenever the main server is not running.
+
 The original 128 saved jobs and their application state are preserved. Legacy sample rows remain archived and will not reappear in real reports. Job IDs deduplicate within each source; the same opening advertised on different sources can still appear twice.
 
 ## Reinstall or manage the task
